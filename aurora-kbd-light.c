@@ -377,6 +377,22 @@ static long auto_level(const struct config *c, double log_lux, bool lit, long ma
 	return lround(max * pct / 100.0);
 }
 
+/* Target produced by cached state when leaving an ALS-paused zero level. */
+static long cached_wake_target(const struct config *c, bool hold, long hold_level,
+			       double log_lux, bool dimmed, bool idle,
+			       long idle_level, long max)
+{
+	long target = 0;
+
+	if (hold)
+		target = hold_level;
+	else if (!isnan(log_lux))
+		target = auto_level(c, log_lux, dimmed, max);
+	if (idle && target > idle_level)
+		target = idle_level;
+	return target;
+}
+
 int main(int argc, char **argv)
 {
 	struct config c = {
@@ -442,7 +458,7 @@ int main(int argc, char **argv)
 
 	while (!stop) {
 		double lux, t = now_s(), dt = t - last_t;
-		bool fading, lid, dark, automatic, idle, off_idle, pause_als;
+		bool fading, lid, dark, dark_wake, automatic, idle, off_idle, pause_als, defer_als;
 
 		last_t = t;
 		/* The lid switch can register after this starts. */
@@ -501,8 +517,9 @@ int main(int argc, char **argv)
 			dark_since = t;
 		lid = lid_closed(lid_fd);
 		dark = lid || (dark_since >= 0 && t - dark_since >= DISPLAYS_OFF_S);
+		dark_wake = was_dark && !dark;
 		/* Opening the lid or waking a display counts as a key press. */
-		if (was_dark && !dark)
+		if (dark_wake)
 			last_key = t;
 		was_dark = dark;
 		idle = c.idle_s > 0 && kbd_count > 0 && t - last_key >= c.idle_s;
@@ -512,10 +529,18 @@ int main(int argc, char **argv)
 		 * While the backlight is steady and off because of lid/display sleep,
 		 * manual off-latch, or zero-level idle timeout, skip sysfs ALS reads
 		 * and back off polling to IDLE_TICK_MS to reduce daemon wakeups and
-		 * sysfs work.
+		 * sysfs work. When leaving an input-idle pause with a cached state
+		 * that produces a nonzero first step, write that step first and
+		 * refresh ALS on the next tick so a slow sensor read does not delay
+		 * lighting. On lid or display wake (when the backlight was logically
+		 * off) or when the cached target is zero (for instance, paused in
+		 * daylight), read ALS immediately before deciding whether to write.
 		 */
 		pause_als = written == 0 && (dark || off_latch || off_idle);
-		if (!pause_als && read_lux(als_path, &lux) == 0) {
+		defer_als = !pause_als && als_paused && !dark_wake && written == 0 &&
+			    cached_wake_target(&c, hold, hold_level, log_lux,
+					       dimmed, idle, idle_level, max) > 0;
+		if (!pause_als && !defer_als && read_lux(als_path, &lux) == 0) {
 			double dt_als = last_als_t >= 0 ? t - last_als_t : dt;
 			double l = log10(lux + 0.01);
 
