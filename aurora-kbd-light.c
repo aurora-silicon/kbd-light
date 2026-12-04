@@ -659,7 +659,8 @@ int main(int argc, char **argv)
 				next = target;
 			if (write_int(bright_path, next) == 0) {
 				written = next;
-				if (written > 0)
+				/* A step of the fade to off is not the wake write. */
+				if (written > 0 && target > 0)
 					relight = false;
 				if (written == target && automatic)
 					auto_last = target;
