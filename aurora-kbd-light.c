@@ -8,8 +8,9 @@
  * slider, idle dimming) is respected: setting it to zero keeps it off until it
  * is turned on again, and any other level holds until the room's light
  * changes a lot. With the lid closed or the displays asleep the backlight
- * is off. It also dims after a time without a key press and comes
- * back at the next one.
+ * is off, and the light sensor in the lid is not read, so the level comes
+ * back as it was. It dims after a time without a key press and
+ * comes back at the next one.
  *
  * Only sysfs and evdev are used, so this needs nothing beyond libc.
  */
@@ -37,6 +38,8 @@
 #define DEADBAND 3		/* ignore smaller level changes */
 #define HOLD_RATIO 4.0		/* light change that ends a manual hold */
 #define DISPLAYS_OFF_S 1.0	/* displays dark this long: backlight off */
+#define SETTLE_RISE 1.25	/* a rise this large: the lid is still opening */
+#define SETTLE_STEADY_MS (4 * TICK_MS)	/* no such rise this long: reading the room */
 #define DEFAULT_IDLE_S 30	/* idle keyboard timeout; 0 disables it */
 #define RESCAN_S 30		/* look for new keyboards this often */
 #define MAX_KEYBOARDS 16
@@ -377,9 +380,43 @@ static long auto_level(const struct config *c, double log_lux, bool lit, long ma
 	return lround(max * pct / 100.0);
 }
 
+struct settle {
+	bool active;		/* readings watched, not used yet */
+	double max_log_lux;	/* highest log10(lux) seen since waking */
+	double since;		/* monotonic time of the last rise */
+	double started;		/* monotonic time the lid opened or display woke */
+};
+
+static void settle_reset(struct settle *s, double t)
+{
+	s->active = true;
+	s->max_log_lux = NAN;
+	s->since = t;
+	s->started = t;
+}
+
+/*
+ * Watch the sensor until it stops rising. Only upward steps reset the
+ * window, so settling ends even if room light flickers.
+ */
+static bool settle_update(struct settle *s, double log_lux, double t)
+{
+	if (!s->active)
+		return true;
+	if (isnan(s->max_log_lux) || log_lux > s->max_log_lux + log10(SETTLE_RISE)) {
+		s->max_log_lux = log_lux;
+		s->since = t;
+		return false;
+	}
+	if (t - s->since < SETTLE_STEADY_MS / 1000.0)
+		return false;
+	s->active = false;
+	return true;
+}
+
 /* Target produced by cached state when leaving an ALS-paused zero level. */
 static long cached_wake_target(const struct config *c, bool hold, long hold_level,
-			       double log_lux, bool dimmed, bool idle,
+			       double log_lux, bool lit, bool idle,
 			       long idle_level, long max)
 {
 	long target = 0;
@@ -387,7 +424,7 @@ static long cached_wake_target(const struct config *c, bool hold, long hold_leve
 	if (hold)
 		target = hold_level;
 	else if (!isnan(log_lux))
-		target = auto_level(c, log_lux, dimmed, max);
+		target = auto_level(c, log_lux, lit, max);
 	if (idle && target > idle_level)
 		target = idle_level;
 	return target;
@@ -408,9 +445,11 @@ int main(int argc, char **argv)
 	double log_lux = NAN, last_t, last_als_t = -1, hold_log_lux = 0;
 	long max, cur, written = -1, auto_last = -1, hold_level = 0, target, idle_level;
 	bool hold = false, off_latch = false, write_failed = false, was_dark = false;
-	bool als_paused = false;
+	/* relight: lit when it went dark */
+	bool relight = false, als_paused = false;
 	/* dimmed: capped at the idle level now; dim_shown: that level is what was last shown */
 	bool dimmed = false, dim_shown = false;
+	struct settle settle = { 0 };
 	double lid_retry_t, dark_since = -1, last_key, kbd_scan_t, suspended;
 	int lid_fd;
 
@@ -457,27 +496,26 @@ int main(int argc, char **argv)
 	suspended = suspended_s();
 
 	while (!stop) {
-		double lux, t = now_s(), dt = t - last_t;
+		double lux, t = now_s(), dt = t - last_t, s = suspended_s();
 		bool fading, lid, dark, dark_wake, automatic, idle, off_idle, pause_als, defer_als;
+		bool resumed = s - suspended > 2;
 
 		last_t = t;
+		suspended = s;
 		/* The lid switch can register after this starts. */
 		if (lid_fd < 0 && t - lid_retry_t > 30) {
 			lid_retry_t = t;
 			lid_fd = open_lid();
 		}
-		if (c.idle_s > 0) {
-			double s = suspended_s();
-
+		if (c.idle_s > 0 && t - kbd_scan_t > RESCAN_S) {
 			/* Keyboards come and go. */
-			if (t - kbd_scan_t > RESCAN_S) {
-				kbd_scan_t = t;
-				open_keyboards();
-			}
-			/* Waking from suspend counts as a key press. */
-			if (s - suspended > 2)
-				last_key = t;
-			suspended = s;
+			kbd_scan_t = t;
+			open_keyboards();
+		}
+		/* Waking from suspend counts as a key press and may have missed the lid close. */
+		if (resumed) {
+			last_key = t;
+			settle_reset(&settle, t);
 		}
 		if (read_int(bright_path, &cur)) {
 			wait_ms(TICK_MS, &lid_fd, &last_key, false);
@@ -488,7 +526,7 @@ int main(int argc, char **argv)
 		if (written >= 0 && cur != written) {
 			if (cur == 0) {
 				off_latch = true;
-				hold = false;
+				hold = relight = false;
 			} else {
 				/* A slider adjustment also counts as activity. */
 				last_key = t;
@@ -498,7 +536,8 @@ int main(int argc, char **argv)
 				} else {
 					hold = true;
 					hold_level = cur;
-					hold_log_lux = als_paused ? NAN : log_lux;
+					/* No fresh, settled reading yet: anchor to the next one. */
+					hold_log_lux = (settle.active || als_paused) ? NAN : log_lux;
 				}
 			}
 			if (c.verbose)
@@ -518,9 +557,15 @@ int main(int argc, char **argv)
 		lid = lid_closed(lid_fd);
 		dark = lid || (dark_since >= 0 && t - dark_since >= DISPLAYS_OFF_S);
 		dark_wake = was_dark && !dark;
-		/* Opening the lid or waking a display counts as a key press. */
-		if (dark_wake)
+		if (dark && !was_dark)
+			relight = relight || written > 0;
+		if (dark) {
+			settle_reset(&settle, t);
+		} else if (dark_wake) {
+			/* Opening the lid or waking a display counts as a key press. */
 			last_key = t;
+			settle.started = t;
+		}
 		was_dark = dark;
 		idle = c.idle_s > 0 && kbd_count > 0 && t - last_key >= c.idle_s;
 		off_idle = idle && idle_level == 0;
@@ -539,20 +584,38 @@ int main(int argc, char **argv)
 		pause_als = written == 0 && (dark || off_latch || off_idle);
 		defer_als = !pause_als && als_paused && !dark_wake && written == 0 &&
 			    cached_wake_target(&c, hold, hold_level, log_lux,
-					       dimmed, idle, idle_level, max) > 0;
-		if (!pause_als && !defer_als && read_lux(als_path, &lux) == 0) {
+					       dimmed || relight, idle, idle_level, max) > 0;
+
+		/*
+		 * The sensor sits in the lid: closed, it reads about 0 lux, and it
+		 * takes a few seconds to climb back to the room's light after the lid
+		 * opens. Watch it until it stops rising and keep the last reading
+		 * meanwhile, so neither ends a held level or shows a dark-room level
+		 * for a moment. Every read counts for dt_als, so the first average
+		 * step after settling is one tick, while a reading after an idle or
+		 * off pause (no settling) catches up at once.
+		 */
+		if (!dark && !pause_als && !defer_als && read_lux(als_path, &lux) == 0) {
 			double dt_als = last_als_t >= 0 ? t - last_als_t : dt;
-			double l = log10(lux + 0.01);
+			/* Below full_lux the automatic level is flat; clamp 0/1 lux rounding. */
+			double l = log10(fmax(lux, c.full_lux));
+			bool was_settling = settle.active;
 
 			last_als_t = t;
-			if (hold && isnan(hold_log_lux))
-				log_lux = hold_log_lux = l;
-			else
-				log_lux = isnan(log_lux) ? l :
-					  log_lux + (l - log_lux) * (dt_als / (SMOOTH_S + dt_als));
+			if (settle_update(&settle, l, t)) {
+				if (was_settling && c.verbose)
+					fprintf(stderr,
+						"light sensor steady at %.1f lux, %.1f s after waking\n",
+						lux, t - settle.started);
+				if (hold && isnan(hold_log_lux))
+					log_lux = hold_log_lux = l;
+				else
+					log_lux = isnan(log_lux) ? l :
+						  log_lux + (l - log_lux) * (dt_als / (SMOOTH_S + dt_als));
+			}
 		}
 		als_paused = pause_als;
-		if (hold && !isnan(log_lux) && !isnan(hold_log_lux) &&
+		if (hold && !settle.active && !isnan(log_lux) && !isnan(hold_log_lux) &&
 		    fabs(log_lux - hold_log_lux) > log10(HOLD_RATIO))
 			hold = false;
 
@@ -562,10 +625,14 @@ int main(int argc, char **argv)
 			target = 0;
 		} else if (hold) {
 			target = hold_level;
+			relight = false;
 		} else if (!isnan(log_lux)) {
-			/* Dimmed for idle, it was lit: keep the off threshold. */
-			target = auto_level(&c, log_lux, written > 0 || dimmed, max);
+			/* Dimmed for idle or dark for a while, it was lit: keep the off threshold. */
+			target = auto_level(&c, log_lux, written > 0 || dimmed || relight, max);
 			automatic = true;
+			/* Preserve wake hysteresis across a failed or idle-suppressed write. */
+			if (target == 0 || written > 0)
+				relight = false;
 		} else if (off_idle) {
 			target = 0;
 		} else {
@@ -592,6 +659,9 @@ int main(int argc, char **argv)
 				next = target;
 			if (write_int(bright_path, next) == 0) {
 				written = next;
+				/* A step of the fade to off is not the wake write. */
+				if (written > 0 && target > 0)
+					relight = false;
 				if (written == target && automatic)
 					auto_last = target;
 				write_failed = false;
