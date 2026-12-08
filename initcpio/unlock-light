@@ -1,0 +1,7 @@
+#!/bin/sh
+# Set an LED to a share of its maximum brightness: unlock-light <sysfs dir> <percent>
+# Run from udev in the initrd when the keyboard backlight appears.
+dir=$1
+percent=$2
+read -r max <"$dir/max_brightness" || exit 0
+echo $(((max * percent + 99) / 100)) >"$dir/brightness"
