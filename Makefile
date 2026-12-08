@@ -1,6 +1,8 @@
 PREFIX ?= /usr
 UNITDIR ?= $(PREFIX)/lib/systemd/system
 USERUNITDIR ?= $(PREFIX)/lib/systemd/user
+INITCPIODIR ?= $(PREFIX)/lib/initcpio
+MKINITCPIOCONFDIR ?= /etc/mkinitcpio.conf.d
 CFLAGS ?= -O2 -g
 CFLAGS += -Wall -Wextra -std=gnu11
 SYSTEMD_LIBS ?= $(shell pkg-config --libs libsystemd 2>/dev/null || echo -lsystemd)
@@ -30,6 +32,10 @@ install: all
 	install -Dm0755 aurora-display-light $(DESTDIR)$(PREFIX)/bin/aurora-display-light
 	install -Dm0644 $(DL)/aurora-display-light.service \
 		$(DESTDIR)$(USERUNITDIR)/aurora-display-light.service
+	install -Dm0644 initcpio/aurora-kbd-light $(DESTDIR)$(INITCPIODIR)/install/aurora-kbd-light
+	install -Dm0755 initcpio/unlock-light $(DESTDIR)$(PREFIX)/lib/aurora-kbd-light/unlock-light
+	install -Dm0644 initcpio/95-aurora-kbd-light.conf \
+		$(DESTDIR)$(MKINITCPIOCONFDIR)/95-aurora-kbd-light.conf
 
 clean:
 	rm -f aurora-kbd-light aurora-display-light display-light-test
