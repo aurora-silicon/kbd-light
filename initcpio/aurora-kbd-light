@@ -1,0 +1,36 @@
+#!/bin/bash
+# mkinitcpio hook: turn the keyboard backlight on in the initrd, so a disk
+# password can be typed in the dark. Once the root file system is up,
+# aurora-kbd-light takes over and follows the light sensor again.
+#
+# The backlight is a pwm-leds LED (built into the Arch Linux ARM kernels) on
+# the Apple FPWM controller, whose driver pwm-apple is a module that no other
+# hook adds, so without this hook the LED only appears after switch-root.
+
+build() {
+  local percent
+
+  percent=$(sed -n "s/^[[:space:]]*AURORA_KBD_LIGHT_UNLOCK_PERCENT=[\"']\{0,1\}\([0-9]\{1,3\}\)[\"']\{0,1\}[[:space:]]*$/\1/p" \
+    /etc/default/aurora-kbd-light 2>/dev/null | tail -n 1)
+  percent=${percent:-50}
+  if ((10#$percent == 0)); then
+    return 0
+  fi
+  if ((10#$percent > 100)); then
+    percent=100
+  fi
+
+  add_module 'pwm-apple?'
+  add_file /usr/lib/aurora-kbd-light/unlock-light /usr/lib/aurora-kbd-light/unlock-light 755
+  # The helper runs under the busybox sh that the base hook provides.
+  printf 'ACTION=="add", SUBSYSTEM=="leds", KERNEL=="*kbd_backlight", RUN+="/usr/lib/aurora-kbd-light/unlock-light %%S%%p %d"\n' \
+    "$((10#$percent))" >"$BUILDROOT/usr/lib/udev/rules.d/90-aurora-kbd-light-unlock.rules"
+}
+
+help() {
+  cat <<'HELP'
+Turns the keyboard backlight on in the initrd, at AURORA_KBD_LIGHT_UNLOCK_PERCENT
+(from /etc/default/aurora-kbd-light, default 50, 0 to leave it off) of its
+maximum, so a disk password can be typed in the dark.
+HELP
+}

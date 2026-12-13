@@ -23,8 +23,13 @@ Set these in `/etc/default/aurora-kbd-light`:
 | `AURORA_KBD_LIGHT_MAX_PERCENT` | 50 | Level in the dark |
 | `AURORA_KBD_LIGHT_IDLE_SECONDS` | 30 | Dim after this many seconds without a key press (0: never) |
 | `AURORA_KBD_LIGHT_IDLE_PERCENT` | 0 | Level while dimmed, if lower than the current one (0: off) |
+| `AURORA_KBD_LIGHT_UNLOCK_PERCENT` | 50 | Level at the disk password prompt, before the service starts (0: off). Read when the initramfs is built |
 
 `aurora-kbd-light -v` logs each level it sets and each change it respects.
+
+## At the disk password prompt
+
+The service starts only after the disk is unlocked. To light the keyboard for the password, `make install` also adds an mkinitcpio hook, `aurora-kbd-light`, enabled by `/etc/mkinitcpio.conf.d/95-aurora-kbd-light.conf`. It puts the backlight's PWM driver into the initramfs and sets the backlight to `AURORA_KBD_LIGHT_UNLOCK_PERCENT` of its maximum as soon as it appears. After changing that setting, rebuild the initramfs (`mkinitcpio -P`).
 
 ## Display brightness
 
