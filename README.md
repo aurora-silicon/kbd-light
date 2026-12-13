@@ -29,7 +29,7 @@ Set these in `/etc/default/aurora-kbd-light`:
 
 ## At the disk password prompt
 
-The service starts only after the disk is unlocked. To light the keyboard for the password, `make install` also adds an mkinitcpio hook, `aurora-kbd-light`, enabled by `/etc/mkinitcpio.conf.d/95-aurora-kbd-light.conf`. It puts the backlight's PWM driver into the initramfs and sets the backlight to `AURORA_KBD_LIGHT_UNLOCK_PERCENT` of its maximum as soon as it appears. After changing that setting, rebuild the initramfs (`mkinitcpio -P`).
+The service starts only after the disk is unlocked. To light the keyboard for the password, `make install` also adds an mkinitcpio hook, `aurora-kbd-light`, enabled by `/etc/mkinitcpio.conf.d/95-aurora-kbd-light.conf`; dracut distributions install the `95aurora-kbd-light` module with `make install-core install-dracut`. Both put the backlight's PWM driver into the initramfs and set the backlight to `AURORA_KBD_LIGHT_UNLOCK_PERCENT` of its maximum as soon as it appears. After changing that setting, rebuild the initramfs (`mkinitcpio -P`, `dracut --regenerate-all --force`, or `update-initramfs -u`).
 
 ## Display brightness
 
