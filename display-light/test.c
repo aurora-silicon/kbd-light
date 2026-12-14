@@ -206,6 +206,24 @@ static void test_learning(void)
 		CHECK(n >= last - 1e-6, "still rising at %.1f lx after a bright pick in the dark", lux);
 	}
 
+	/* brightening near the lower knot of a segment must not invert [j, j+1] */
+	memset(off, 0, sizeof(off));
+	dl_learn(&p, off, 110, 480);
+	for (double lux = 0, last = 0; lux < 3000; lux = lux * 1.2 + 0.5, last = n) {
+		n = dl_curve(&p, off, lux);
+		CHECK(n >= last - 1e-6, "still rising at %.1f lx after brightening near lower knot",
+		      lux);
+	}
+
+	/* dimming near the upper knot of a segment must not invert [j, j+1] */
+	memset(off, 0, sizeof(off));
+	dl_learn(&p, off, 90, 20);
+	for (double lux = 0, last = 0; lux < 3000; lux = lux * 1.2 + 0.5, last = n) {
+		n = dl_curve(&p, off, lux);
+		CHECK(n >= last - 1e-6, "still rising at %.1f lx after dimming near upper knot",
+		      lux);
+	}
+
 	/* the same two picks made back and forth settle the curve between them */
 	memset(off, 0, sizeof(off));
 	for (int i = 0; i < 40; i++) {
@@ -414,6 +432,32 @@ static void test_plasma_outputs(void)
 	CHECK(!dl_plasma_auto_brightness("does-not-exist"), "no file");
 }
 
+static void test_ambient_nonfinite(void)
+{
+	struct dl_params p;
+	struct dl_ambient a = { 0 };
+	int changed = 0;
+
+	params(&p, "balanced", "balanced", 500);
+	CHECK(dl_ambient_sample(&a, &p.response, 0, INFINITY) == DL_AMBIENT_SAME,
+	      "initial +inf ignored");
+	CHECK(!a.valid, "still invalid after initial +inf");
+	CHECK(dl_ambient_sample(&a, &p.response, 0.2, NAN) == DL_AMBIENT_SAME,
+	      "initial NaN ignored");
+	CHECK(dl_ambient_sample(&a, &p.response, 0.4, -1) == DL_AMBIENT_SAME,
+	      "negative lux ignored");
+
+	CHECK(dl_ambient_sample(&a, &p.response, 1.0, 100) == DL_AMBIENT_CHANGED,
+	      "first finite sample initializes");
+	CHECK(dl_ambient_sample(&a, &p.response, 1.2, INFINITY) == DL_AMBIENT_SAME,
+	      "mid-stream +inf ignored");
+	CHECK(isfinite(a.fast) && isfinite(a.ambient), "tracker state stays finite");
+
+	for (double t = 1.4; t <= 12.0; t += 0.2)
+		changed += dl_ambient_sample(&a, &p.response, t, 500) == DL_AMBIENT_CHANGED;
+	CHECK(changed >= 1, "tracker still responds after +inf sample: %d", changed);
+}
+
 int main(int argc, char **argv)
 {
 	const char *fixtures = argc > 1 ? argv[1] : "fixtures";
@@ -423,6 +467,7 @@ int main(int argc, char **argv)
 	test_settings_file();
 	test_learned_file();
 	test_learning();
+	test_ambient_nonfinite();
 	test_steady_and_noise();
 	test_spikes();
 	test_steps();
