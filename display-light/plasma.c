@@ -134,10 +134,11 @@ static bool read_value(struct reader *r, int depth, char *str, size_t len, bool 
 		return read_string(r, str, len);
 	default:
 		/* a number, true, false or null */
-		if (!strncmp(r->p, "true", 4))
-			*is_true = true;
-		if (!strchr("-0123456789tfn", *r->p))
+		if (!*r->p || !strchr("-0123456789tfn", *r->p))
 			return false;
+		if (!strncmp(r->p, "true", 4) &&
+		    (!r->p[4] || strchr(",}] \t\r\n", r->p[4])))
+			*is_true = true;
 		while (*r->p && !strchr(",}] \t\r\n", *r->p))
 			r->p++;
 		return true;
@@ -181,12 +182,13 @@ bool dl_plasma_auto_brightness(const char *path)
 int dl_plasma_outputs_path(char *buf, size_t len)
 {
 	const char *config = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+	int n;
 
 	if (config && *config == '/')
-		snprintf(buf, len, "%s/" DL_KWIN_OUTPUTS_NAME, config);
+		n = snprintf(buf, len, "%s/" DL_KWIN_OUTPUTS_NAME, config);
 	else if (home && *home == '/')
-		snprintf(buf, len, "%s/.config/" DL_KWIN_OUTPUTS_NAME, home);
+		n = snprintf(buf, len, "%s/.config/" DL_KWIN_OUTPUTS_NAME, home);
 	else
 		return -1;
-	return 0;
+	return n < 0 || (size_t)n >= len ? -1 : 0;
 }
