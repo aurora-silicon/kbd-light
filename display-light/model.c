@@ -79,7 +79,7 @@ enum dl_ambient_event dl_ambient_sample(struct dl_ambient *a, const struct dl_re
 	double l, d, dt;
 	int dir;
 
-	if (!(lux >= 0))
+	if (!isfinite(lux) || lux < 0)
 		return DL_AMBIENT_SAME;
 	remember(a, lux);
 	l = log(lux + LUX_SOFT);
@@ -153,12 +153,12 @@ bool dl_learn(const struct dl_params *p, double offset[DL_POINTS], double lux, d
 		P[i] = point(p, offset, i);
 		offset[i] = P[i] - dl_perceptual(p, p->nits[i]);
 	}
-	for (int i = j + 2; i < DL_POINTS; i++)
+	for (int i = k >= 0 ? j + 1 : j + 2; i < DL_POINTS; i++)
 		if (P[i] < P[i - 1]) {
 			P[i] = P[i - 1];
 			offset[i] = P[i] - dl_perceptual(p, p->nits[i]);
 		}
-	for (int i = j - 1; i >= 0; i--)
+	for (int i = k < 0 ? j : j - 1; i >= 0; i--)
 		if (P[i] > P[i + 1]) {
 			P[i] = P[i + 1];
 			offset[i] = P[i] - dl_perceptual(p, p->nits[i]);
