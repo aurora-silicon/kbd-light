@@ -129,6 +129,8 @@ double dl_ambient_recent(const struct dl_ambient *a)
 
 void dl_ambient_anchor(struct dl_ambient *a, double lux)
 {
+	if (!isfinite(lux) || lux < 0)
+		return;
 	a->valid = true;
 	a->ambient = lux;
 	a->fast = log(lux + LUX_SOFT);
@@ -138,7 +140,11 @@ void dl_ambient_anchor(struct dl_ambient *a, double lux)
 bool dl_learn(const struct dl_params *p, double offset[DL_POINTS], double lux, double nits)
 {
 	double f, w0, w1, want, have, k, P[DL_POINTS];
-	int j = segment(lux, &f);
+	int j;
+
+	if (!isfinite(lux) || lux < 0 || !isfinite(nits) || nits <= 0)
+		return false;
+	j = segment(lux, &f);
 
 	w0 = 1 - f;
 	w1 = f;
@@ -270,6 +276,8 @@ bool dl_controller_adjusted(struct dl_controller *c, double t, double nits, enum
 	bool learned = false;
 
 	(void)t;
+	if (!isfinite(nits) || nits <= 0)
+		return false;
 	c->ramp.active = false;
 	c->shown = nits;
 	/* Back to the level last set automatically, as when idle dimming ends. */

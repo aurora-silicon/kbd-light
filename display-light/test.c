@@ -178,6 +178,45 @@ static void test_settings_file(void)
 	remove(path);
 	CHECK(s.enabled, "long comment tail did not disable Enabled");
 	CHECK(!s.learn, "following line still parsed after long comment");
+
+	/* Malformed or trailing-garbage section headers must not reuse the previous group. */
+	f = fopen(path, "w");
+	CHECK(f != NULL, "create malformed-section settings file");
+	if (f) {
+		fputs("[General]\nEnabled=true\n"
+		      "[Broken\nEnabled=false\n"
+		      "[General] trailing\nLearn=false\n"
+		      "[]\nEnabled=false\n"
+		      "[Advanced]\nBacklight=apple-panel-bl\n"
+		      "Backlight=../../leds/kbd_backlight\n"
+		      "Backlight=foo/bar\n"
+		      "Backlight=..\n"
+		      "Backlight=.\n", f);
+		fclose(f);
+	}
+	dl_settings_defaults(&s);
+	CHECK(dl_settings_read(&s, path) == 0, "read malformed-section file");
+	remove(path);
+	CHECK(s.enabled, "unclosed/empty section did not mutate General.Enabled");
+	CHECK(s.learn, "trailing-garbage section header was not treated as General");
+	CHECK(!strcmp(s.backlight, "apple-panel-bl"),
+	      "path-traversal Backlight values rejected: '%s'", s.backlight);
+
+	/* Non-finite max_nits and MinNits >= max_nits must still produce finite, bounded params. */
+	dl_settings_defaults(&s);
+	dl_settings_params(&s, INFINITY, &p);
+	CHECK(isfinite(p.min_nits) && isfinite(p.max_nits) && p.max_nits > p.min_nits,
+	      "infinite max_nits sanitized: min=%.2f max=%.2f", p.min_nits, p.max_nits);
+	CHECK(isfinite(dl_curve(&p, NULL, 100)), "curve finite after +inf max_nits");
+
+	dl_settings_defaults(&s);
+	s.min_nits = 600;
+	dl_settings_params(&s, 500, &p);
+	CHECK(fabs(p.max_nits - 500) < 1e-9 && p.min_nits > 0 && p.min_nits < p.max_nits,
+	      "MinNits >= panel max_nits does not inflate max_nits: min=%.2f max=%.2f",
+	      p.min_nits, p.max_nits);
+	CHECK(dl_curve(&p, NULL, 3000) <= 500 + 1e-9,
+	      "curve stays within panel max_nits: %.2f", dl_curve(&p, NULL, 3000));
 }
 
 static void test_learned_file(void)
@@ -298,6 +337,28 @@ static void test_learned_file(void)
 	dl_learned_load(path, "dimmer", r);
 	CHECK(fabs(r[0] - 0.02) < 1e-6, "dimmer preserved after overlong line");
 	remove(path);
+
+	/* Invalid profile names (empty, whitespace, overlong) must be rejected without writing. */
+	CHECK(dl_learned_save(path, "", a) == -EINVAL, "empty profile rejected");
+	CHECK(dl_learned_save(path, "bad profile", a) == -EINVAL, "whitespace profile rejected");
+	CHECK(dl_learned_save(path, "bad\nprofile", a) == -EINVAL, "newline profile rejected");
+	CHECK(dl_learned_save(path, "01234567890123456789012345678901", a) == -EINVAL,
+	      "32-char profile rejected");
+	CHECK(access(path, F_OK) != 0 && errno == ENOENT, "rejected profile did not create file");
+
+	/* Unreadable existing learned file must fail instead of wiping other profiles. */
+	if (geteuid() != 0) {
+		CHECK(dl_learned_save(path, "dimmer", b) == 0, "seed learned file");
+		CHECK(chmod(path, 0000) == 0, "make learned file unreadable");
+		CHECK(dl_learned_save(path, "balanced", a) == -EACCES,
+		      "unreadable existing file returns -EACCES");
+		CHECK(access("test-learned.tmp.new", F_OK) != 0 && errno == ENOENT,
+		      "temp file unlinked on unreadable existing file");
+		CHECK(chmod(path, 0600) == 0, "restore learned file permissions");
+		dl_learned_load(path, "dimmer", r);
+		CHECK(fabs(r[0] - 0.01) < 1e-6, "existing dimmer profile preserved after EACCES");
+		remove(path);
+	}
 }
 
 /* A pick moves the curve through it, a little, locally, and keeps it rising. */
@@ -356,6 +417,31 @@ static void test_learning(void)
 	n = dl_curve(&p, off, 98);
 	CHECK(n >= 225 && n <= 333, "between the picks: %.1f", n);
 	CHECK(dl_curve(&p, off, 0) < 60, "a dark room is not dragged up: %.1f", dl_curve(&p, off, 0));
+
+	/* Non-finite or non-positive inputs must not poison learned offsets or controller state. */
+	memset(off, 0, sizeof(off));
+	CHECK(!dl_learn(&p, off, 100, NAN), "dl_learn rejects NaN nits");
+	CHECK(!dl_learn(&p, off, 100, INFINITY), "dl_learn rejects +inf nits");
+	CHECK(!dl_learn(&p, off, NAN, 200), "dl_learn rejects NaN lux");
+	CHECK(!dl_learn(&p, off, 100, 0), "dl_learn rejects zero nits");
+	for (int i = 0; i < DL_POINTS; i++)
+		CHECK(isfinite(off[i]) && off[i] == 0, "offset[%d] stayed clean: %f", i, off[i]);
+
+	{
+		struct dl_controller c;
+		double lux = 100;
+		struct run r = { 0 };
+
+		dl_controller_init(&c, &p, NULL, 170);
+		feed(&c, 0, 5, constant, &lux, &r);
+		CHECK(!dl_controller_adjusted(&c, 5, NAN, DL_ADJUST_LEARN),
+		      "adjusted rejects NaN");
+		CHECK(!dl_controller_adjusted(&c, 5, INFINITY, DL_ADJUST_LEARN),
+		      "adjusted rejects +inf");
+		CHECK(isfinite(c.shown) && isfinite(c.target), "controller state stays finite");
+		for (int i = 0; i < DL_POINTS; i++)
+			CHECK(isfinite(c.offset[i]), "controller offset[%d] stays finite", i);
+	}
 }
 
 static void test_steady_and_noise(void)
