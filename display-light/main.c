@@ -103,7 +103,7 @@ static int read_lux(const char *path, double *lux)
 	}
 	fclose(f);
 	*lux = strtod(buf, &end);
-	return end == buf || !(*lux >= 0) ? -EINVAL : 0;
+	return (end == buf || !isfinite(*lux) || *lux < 0) ? -EINVAL : 0;
 }
 
 /* System-wide defaults first (the first of XDG_CONFIG_DIRS), then the user's file. */

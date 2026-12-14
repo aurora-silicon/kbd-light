@@ -2,6 +2,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -222,9 +223,11 @@ void dl_learned_load(const char *path, const char *profile, double offset[DL_POI
 
 static int mkdir_parents(const char *path)
 {
-	char dir[512];
+	char dir[PATH_MAX];
+	int n = snprintf(dir, sizeof(dir), "%s", path);
 
-	snprintf(dir, sizeof(dir), "%s", path);
+	if (n < 0 || (size_t)n >= sizeof(dir))
+		return -ENAMETOOLONG;
 	for (char *p = dir + 1; *p; p++) {
 		if (*p != '/')
 			continue;
@@ -238,36 +241,57 @@ static int mkdir_parents(const char *path)
 
 int dl_learned_save(const char *path, const char *profile, const double offset[DL_POINTS])
 {
-	char tmp[520], line[256];
+	char tmp[PATH_MAX], line[256];
 	FILE *in, *out;
-	int ret;
+	int n, ret;
 
 	ret = mkdir_parents(path);
 	if (ret)
 		return ret;
-	snprintf(tmp, sizeof(tmp), "%s.new", path);
+	n = snprintf(tmp, sizeof(tmp), "%s.new", path);
+	if (n < 0 || (size_t)n >= sizeof(tmp))
+		return -ENAMETOOLONG;
 	out = fopen(tmp, "we");
 	if (!out)
 		return -errno;
 	in = fopen(path, "re");
-	while (in && fgets(line, sizeof(line), in)) {
-		char name[32];
+	if (in) {
+		while (fgets(line, sizeof(line), in)) {
+			char name[32];
 
-		if (sscanf(line, "%31s", name) == 1 && strcasecmp(name, profile))
-			fputs(line, out);
-	}
-	if (in)
+			if (sscanf(line, "%31s", name) == 1 && strcasecmp(name, profile)) {
+				size_t len = strlen(line);
+
+				fputs(line, out);
+				if (len && line[len - 1] != '\n')
+					fputc('\n', out);
+			}
+		}
 		fclose(in);
+	}
+	errno = 0;
 	fprintf(out, "%s", profile);
-	for (int i = 0; i < DL_POINTS; i++)
-		fprintf(out, " %.4f", offset[i]);
+	for (int i = 0; i < DL_POINTS; i++) {
+		double o = isfinite(offset[i]) ? fmin(fmax(offset[i], -1), 1) : 0;
+
+		fprintf(out, " %.4f", o);
+	}
 	fputc('\n', out);
-	if (fflush(out) || fsync(fileno(out))) {
-		ret = -errno;
+	if (ferror(out) || fflush(out) || fsync(fileno(out))) {
+		ret = errno ? -errno : -EIO;
 		fclose(out);
 		unlink(tmp);
 		return ret;
 	}
-	fclose(out);
-	return rename(tmp, path) ? -errno : 0;
+	if (fclose(out)) {
+		ret = -errno;
+		unlink(tmp);
+		return ret;
+	}
+	if (rename(tmp, path)) {
+		ret = -errno;
+		unlink(tmp);
+		return ret;
+	}
+	return 0;
 }

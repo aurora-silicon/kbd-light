@@ -77,7 +77,7 @@ static double env_double(const char *name, double def)
 	if (!v || !*v)
 		return def;
 	d = strtod(v, &end);
-	return (*end || d < 0) ? def : d;
+	return (*end || !isfinite(d) || d < 0) ? def : d;
 }
 
 static int read_file(const char *path, char *buf, size_t len)
@@ -154,7 +154,7 @@ static int read_lux(const char *path, double *lux)
 	if (ret)
 		return ret;
 	*lux = strtod(buf, &end);
-	return (end == buf || *lux < 0) ? -EINVAL : 0;
+	return (end == buf || !isfinite(*lux) || *lux < 0) ? -EINVAL : 0;
 }
 
 /* An event device reporting the lid switch, or -1. */
