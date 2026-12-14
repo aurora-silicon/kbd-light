@@ -95,6 +95,27 @@ static void parse_double(const char *v, double *out, double lo, double hi)
 		*out = d;
 }
 
+static bool valid_backlight_name(const char *v)
+{
+	if (!*v)
+		return true;
+	if (!strcmp(v, ".") || !strcmp(v, "..") || strchr(v, '/'))
+		return false;
+	return strlen(v) < sizeof(((struct dl_settings *)0)->backlight);
+}
+
+static bool valid_profile_name(const char *name)
+{
+	size_t len = 0;
+
+	if (!name || !*name)
+		return false;
+	for (const char *p = name; *p; p++, len++)
+		if (isspace((unsigned char)*p) || len >= 31)
+			return false;
+	return true;
+}
+
 static void set(struct dl_settings *s, const char *group, const char *key, const char *v)
 {
 	if (!strcmp(group, "General")) {
@@ -115,7 +136,7 @@ static void set(struct dl_settings *s, const char *group, const char *key, const
 			parse_double(v, &s->min_nits, 0.01, 1000);
 		else if (!strcmp(key, "Deadband"))
 			parse_double(v, &s->deadband, 0, 0.5);
-		else if (!strcmp(key, "Backlight"))
+		else if (!strcmp(key, "Backlight") && valid_backlight_name(v))
 			snprintf(s->backlight, sizeof(s->backlight), "%s", v);
 	}
 }
@@ -154,7 +175,9 @@ int dl_settings_read(struct dl_settings *s, const char *path)
 		if (*l == '[') {
 			char *end = strchr(l, ']');
 
-			if (end) {
+			group[0] = '\0';
+			if (end && end > l + 1 && end[1] == '\0' &&
+			    (size_t)(end - (l + 1)) < sizeof(group)) {
 				*end = '\0';
 				snprintf(group, sizeof(group), "%s", l + 1);
 			}
@@ -177,17 +200,26 @@ void dl_settings_params(const struct dl_settings *s, double max_nits, struct dl_
 {
 	const struct dl_profile *prof = find_profile(s->profile);
 	const struct dl_response_preset *resp = find_response(s->response);
+	double min_nits = isfinite(s->min_nits) && s->min_nits > 0 ? s->min_nits : 1;
 	double last = 0;
 
 	memset(p, 0, sizeof(*p));
-	p->min_nits = s->min_nits;
-	p->max_nits = max_nits > s->min_nits ? max_nits : s->min_nits * 2;
-	p->deadband = s->deadband;
+	if (isfinite(max_nits) && max_nits > 0) {
+		p->max_nits = max_nits;
+		p->min_nits = min_nits < max_nits ? min_nits : max_nits * 0.5;
+	} else {
+		p->min_nits = min_nits;
+		p->max_nits = min_nits * 2;
+	}
+	p->deadband = isfinite(s->deadband) && s->deadband >= 0 && s->deadband <= 0.5 ?
+			      s->deadband : 0.05;
 	p->response = (resp ? resp : find_response("balanced"))->response;
 	for (int i = 0; i < DL_POINTS; i++) {
 		/* never falling as the light rises, and within the panel's range */
 		double n = prof ? prof->nits[i] : s->custom[i];
 
+		if (!isfinite(n))
+			n = p->min_nits;
 		n = fmin(fmax(n, p->min_nits), p->max_nits);
 		p->nits[i] = last = fmax(n, last);
 	}
@@ -266,6 +298,8 @@ int dl_learned_save(const char *path, const char *profile, const double offset[D
 	FILE *in, *out;
 	int n, ret;
 
+	if (!valid_profile_name(profile))
+		return -EINVAL;
 	ret = mkdir_parents(path);
 	if (ret)
 		return ret;
@@ -275,8 +309,16 @@ int dl_learned_save(const char *path, const char *profile, const double offset[D
 	out = fopen(tmp, "we");
 	if (!out)
 		return -errno;
+	errno = 0;
 	in = fopen(path, "re");
+	if (!in && errno != ENOENT) {
+		ret = -errno;
+		fclose(out);
+		unlink(tmp);
+		return ret;
+	}
 	if (in) {
+		errno = 0;
 		while (fgets(line, sizeof(line), in)) {
 			char name[32];
 
@@ -289,6 +331,13 @@ int dl_learned_save(const char *path, const char *profile, const double offset[D
 				if (len && line[len - 1] != '\n')
 					fputc('\n', out);
 			}
+		}
+		if (ferror(in)) {
+			ret = errno ? -errno : -EIO;
+			fclose(in);
+			fclose(out);
+			unlink(tmp);
+			return ret;
 		}
 		fclose(in);
 	}

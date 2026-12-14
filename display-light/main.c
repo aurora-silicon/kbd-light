@@ -189,14 +189,21 @@ static void write_status(const struct status *st)
 {
 	const char *run = getenv("XDG_RUNTIME_DIR");
 	char dir[PATH_MAX - 16], path[PATH_MAX], tmp[PATH_MAX];
+	int n;
 	FILE *f;
 
 	if (!run || *run != '/')
 		return;
-	snprintf(dir, sizeof(dir), "%s/aurora-display-light", run);
+	n = snprintf(dir, sizeof(dir), "%s/aurora-display-light", run);
+	if (n < 0 || (size_t)n >= sizeof(dir))
+		return;
 	mkdir(dir, 0700);
-	snprintf(path, sizeof(path), "%s/status", dir);
-	snprintf(tmp, sizeof(tmp), "%s/status.new", dir);
+	n = snprintf(path, sizeof(path), "%s/status", dir);
+	if (n < 0 || (size_t)n >= sizeof(path))
+		return;
+	n = snprintf(tmp, sizeof(tmp), "%s/status.new", dir);
+	if (n < 0 || (size_t)n >= sizeof(tmp))
+		return;
 	f = fopen(tmp, "we");
 	if (!f)
 		return;
@@ -204,8 +211,13 @@ static void write_status(const struct status *st)
 		st->profile, st->response);
 	fprintf(f, "lux=%.1f\nambient=%.1f\ntarget=%.1f\nnits=%.1f\nmax=%.0f\n", st->lux,
 		st->ambient, st->target, st->nits, st->max);
-	if (fclose(f) == 0)
-		rename(tmp, path);
+	if (ferror(f)) {
+		fclose(f);
+		unlink(tmp);
+		return;
+	}
+	if (fclose(f) != 0 || rename(tmp, path) != 0)
+		unlink(tmp);
 }
 
 static void reload(struct dl_controller *c, struct dl_settings *s, const struct panel *pn,
@@ -530,7 +542,7 @@ static int replay(const char *path, const char *profile, const char *response, d
 		if (*end == ',')
 			pick = strtod(end + 1, NULL);
 		dl_controller_level(&c, t, &nits);
-		if (pick > 0) {
+		if (isfinite(pick) && pick > 0) {
 			learned += dl_controller_adjusted(&c, t, pick, DL_ADJUST_LEARN);
 			printf("%8.1f s  picked %.0f nits at %.1f lx\n", t, pick, dl_ambient_recent(&c.ambient));
 		}
@@ -590,8 +602,13 @@ int main(int argc, char **argv)
 			return 2;
 		}
 	}
-	if (replay_path)
+	if (replay_path) {
+		if (!isfinite(max) || max <= 0 || !isfinite(start)) {
+			say("invalid --max or --start value");
+			return 2;
+		}
 		return replay(replay_path, profile, response, max, start);
+	}
 	setvbuf(stderr, NULL, _IOLBF, 0);
 	return run(trace);
 }

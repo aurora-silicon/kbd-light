@@ -84,7 +84,13 @@ static int find_backlight(struct panel *p, const char *name)
 	int ret = -ENODEV;
 
 	if (name && *name) {
-		snprintf(p->sysfs, sizeof(p->sysfs), "/sys/class/backlight/%s", name);
+		int n;
+
+		if (!strcmp(name, ".") || !strcmp(name, "..") || strchr(name, '/'))
+			return -ENODEV;
+		n = snprintf(p->sysfs, sizeof(p->sysfs), "/sys/class/backlight/%s", name);
+		if (n < 0 || (size_t)n >= sizeof(p->sysfs))
+			return -ENODEV;
 		ret = access(p->sysfs, R_OK) ? -ENODEV : 0;
 	} else if (glob("/sys/class/backlight/*", 0, NULL, &g) == 0) {
 		for (size_t i = 0; i < g.gl_pathc && ret; i++) {
