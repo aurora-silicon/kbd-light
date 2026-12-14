@@ -120,6 +120,22 @@ static void set(struct dl_settings *s, const char *group, const char *key, const
 	}
 }
 
+/* If fgets() filled buf without seeing '\n', drain the rest of the line. */
+static bool drain_overlong_line(FILE *f, const char *line, size_t buf_sz)
+{
+	size_t len = strlen(line);
+	int ch;
+
+	if (len < buf_sz - 1 || line[len - 1] == '\n')
+		return false;
+	ch = getc(f);
+	if (ch == EOF)
+		return false;
+	while (ch != EOF && ch != '\n')
+		ch = getc(f);
+	return true;
+}
+
 int dl_settings_read(struct dl_settings *s, const char *path)
 {
 	char line[512], group[64] = "";
@@ -128,8 +144,11 @@ int dl_settings_read(struct dl_settings *s, const char *path)
 	if (!f)
 		return errno == ENOENT ? 0 : -errno;
 	while (fgets(line, sizeof(line), f)) {
-		char *l = trim(line), *eq, *key;
+		char *l, *eq, *key;
 
+		if (drain_overlong_line(f, line, sizeof(line)))
+			continue;
+		l = trim(line);
 		if (!*l || *l == '#' || *l == ';')
 			continue;
 		if (*l == '[') {
@@ -211,6 +230,8 @@ void dl_learned_load(const char *path, const char *profile, double offset[DL_POI
 		char name[32];
 		double o[DL_POINTS];
 
+		if (drain_overlong_line(f, line, sizeof(line)))
+			continue;
 		if (sscanf(line, "%31s %lf %lf %lf %lf %lf", name, &o[0], &o[1], &o[2], &o[3], &o[4]) ==
 			    1 + DL_POINTS &&
 		    !strcasecmp(name, profile)) {
@@ -259,6 +280,8 @@ int dl_learned_save(const char *path, const char *profile, const double offset[D
 		while (fgets(line, sizeof(line), in)) {
 			char name[32];
 
+			if (drain_overlong_line(in, line, sizeof(line)))
+				continue;
 			if (sscanf(line, "%31s", name) == 1 && strcasecmp(name, profile)) {
 				size_t len = strlen(line);
 

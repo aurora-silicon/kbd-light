@@ -80,6 +80,15 @@ static double env_double(const char *name, double def)
 	return (*end || !isfinite(d) || d < 0) ? def : d;
 }
 
+static int env_percent(const char *name, int def)
+{
+	double d = env_double(name, def);
+
+	if (d > 100.0)
+		d = 100.0;
+	return (int)d;
+}
+
 static int read_file(const char *path, char *buf, size_t len)
 {
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -436,10 +445,10 @@ int main(int argc, char **argv)
 		.full_lux = env_double("AURORA_KBD_LIGHT_FULL_LUX", 2),
 		.on_lux = env_double("AURORA_KBD_LIGHT_ON_LUX", 60),
 		.off_lux = env_double("AURORA_KBD_LIGHT_OFF_LUX", 120),
-		.min_pct = (int)env_double("AURORA_KBD_LIGHT_MIN_PERCENT", 10),
-		.max_pct = (int)env_double("AURORA_KBD_LIGHT_MAX_PERCENT", 50),
+		.min_pct = env_percent("AURORA_KBD_LIGHT_MIN_PERCENT", 10),
+		.max_pct = env_percent("AURORA_KBD_LIGHT_MAX_PERCENT", 50),
 		.idle_s = env_double("AURORA_KBD_LIGHT_IDLE_SECONDS", DEFAULT_IDLE_S),
-		.idle_pct = (int)env_double("AURORA_KBD_LIGHT_IDLE_PERCENT", 0),
+		.idle_pct = env_percent("AURORA_KBD_LIGHT_IDLE_PERCENT", 0),
 	};
 	char *led_dir, *als_path, bright_path[512], max_path[512];
 	double log_lux = NAN, last_t, last_als_t = -1, hold_log_lux = 0;

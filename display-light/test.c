@@ -162,6 +162,22 @@ static void test_settings_file(void)
 
 	dl_settings_defaults(&s);
 	CHECK(dl_settings_read(&s, "does-not-exist") == 0, "a missing file is fine");
+
+	/* A comment longer than fgets's buffer must not split into a live setting. */
+	f = fopen(path, "w");
+	CHECK(f != NULL, "create long-comment settings file");
+	if (f) {
+		fputs("[General]\n# ", f);
+		for (int i = 0; i < 509; i++)
+			fputc('x', f);
+		fputs("Enabled=false\nLearn=false\n", f);
+		fclose(f);
+	}
+	dl_settings_defaults(&s);
+	CHECK(dl_settings_read(&s, path) == 0, "read long-comment file");
+	remove(path);
+	CHECK(s.enabled, "long comment tail did not disable Enabled");
+	CHECK(!s.learn, "following line still parsed after long comment");
 }
 
 static void test_learned_file(void)
@@ -264,6 +280,24 @@ static void test_learned_file(void)
 		CHECK(dl_learned_save(overlong, "balanced", a) == -ENAMETOOLONG,
 		      "overlong path rejected with ENAMETOOLONG");
 	}
+
+	/* An overlong line for the replaced profile must not spill its tail into another entry. */
+	f = fopen(path, "w");
+	CHECK(f != NULL, "create overlong learned file");
+	if (f) {
+		fputs("balanced", f);
+		for (int i = 0; i < 260; i++)
+			fputc(' ', f);
+		fputs("ghost 0.1 0.1 0.1 0.1 0.1\n", f);
+		fputs("dimmer 0.0200 0.0000 0.0000 0.0000 0.0000\n", f);
+		fclose(f);
+	}
+	CHECK(dl_learned_save(path, "balanced", b) == 0, "save replacing overlong balanced line");
+	dl_learned_load(path, "ghost", r);
+	CHECK(r[0] == 0, "overlong replaced line tail did not become a ghost profile: %.4f", r[0]);
+	dl_learned_load(path, "dimmer", r);
+	CHECK(fabs(r[0] - 0.02) < 1e-6, "dimmer preserved after overlong line");
+	remove(path);
 }
 
 /* A pick moves the curve through it, a little, locally, and keeps it rising. */
@@ -518,7 +552,30 @@ static void test_plasma_outputs(void)
 	CHECK(dl_plasma_auto_brightness_in(escaped), "escaped quotes and brackets in strings");
 	CHECK(!dl_plasma_auto_brightness_in(""), "an empty file");
 	CHECK(!dl_plasma_auto_brightness_in("[{\"data\": [{\"automaticBrightness\": tr"), "a cut-off file");
+	CHECK(!dl_plasma_auto_brightness_in("[{\"data\": [{\"connectorName\": \"eDP-1\", \"automaticBrightness\": truefalse}]}]"),
+	      "truefalse is not true");
+	CHECK(!dl_plasma_auto_brightness_in("[{\"data\": [{\"connectorName\": \"eDP-1\", \"automaticBrightness\": true1}]}]"),
+	      "true1 is not true");
 	CHECK(!dl_plasma_auto_brightness("does-not-exist"), "no file");
+
+	{
+		const char *saved = getenv("XDG_CONFIG_HOME");
+		char *saved_copy = saved ? strdup(saved) : NULL;
+		char tiny[8], ok[256];
+
+		setenv("XDG_CONFIG_HOME", "/tmp/xdg-test", 1);
+		CHECK(dl_plasma_outputs_path(tiny, sizeof(tiny)) < 0,
+		      "truncated outputs path returns error");
+		CHECK(dl_plasma_outputs_path(ok, sizeof(ok)) == 0 &&
+		      !strcmp(ok, "/tmp/xdg-test/" DL_KWIN_OUTPUTS_NAME),
+		      "outputs path fits in sufficient buffer");
+		if (saved_copy) {
+			setenv("XDG_CONFIG_HOME", saved_copy, 1);
+			free(saved_copy);
+		} else {
+			unsetenv("XDG_CONFIG_HOME");
+		}
+	}
 }
 
 static void test_ambient_nonfinite(void)
