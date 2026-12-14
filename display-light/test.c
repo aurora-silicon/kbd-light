@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 /* Checks of the brightness model, and replays of light sequences (fixtures/). */
+#include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "model.h"
 #include "plasma.h"
@@ -163,8 +167,12 @@ static void test_settings_file(void)
 static void test_learned_file(void)
 {
 	const char *path = "test-learned.tmp";
+	const char *dir_path = "test-learned-dir.tmp";
+	const char *dir_tmp = "test-learned-dir.tmp.new";
 	double a[DL_POINTS] = { 0.1, -0.2, 0.05, 0, 0.3 }, b[DL_POINTS] = { 0.01, 0, 0, 0, 0 };
+	double bad[DL_POINTS] = { NAN, INFINITY, -INFINITY, 0.25, -0.25 };
 	double r[DL_POINTS];
+	FILE *f;
 
 	remove(path);
 	CHECK(dl_learned_save(path, "balanced", a) == 0, "save");
@@ -174,7 +182,88 @@ static void test_learned_file(void)
 	CHECK(fabs(r[0] - 0.01) < 1e-9 && r[4] == 0, "replaced, not appended");
 	dl_learned_load(path, "brighter", r);
 	CHECK(r[0] == 0 && r[1] == 0, "a profile with nothing learned");
+
+	/* A preserved line without a trailing newline must not absorb the new entry. */
+	f = fopen(path, "w");
+	CHECK(f != NULL, "create unterminated learned file");
+	if (f) {
+		fputs("dimmer 0.0100 0.0000 0.0000 0.0000 0.0000", f);
+		fclose(f);
+	}
+	CHECK(dl_learned_save(path, "balanced", a) == 0, "save after unterminated line");
+	dl_learned_load(path, "dimmer", r);
+	CHECK(fabs(r[0] - 0.01) < 1e-9, "dimmer preserved after unterminated line");
+	dl_learned_load(path, "balanced", r);
+	CHECK(fabs(r[0] - 0.1) < 1e-6 && fabs(r[4] - 0.3) < 1e-6,
+	      "balanced readable after unterminated line: %.4f %.4f", r[0], r[4]);
+
+	/* Non-finite offsets are sanitized to zero rather than written as nan/inf. */
+	CHECK(dl_learned_save(path, "balanced", bad) == 0, "save with non-finite offsets");
+	f = fopen(path, "r");
+	CHECK(f != NULL, "reopen learned file");
+	if (f) {
+		char buf[512] = { 0 };
+		size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+
+		buf[n] = '\0';
+		fclose(f);
+		CHECK(!strstr(buf, "nan") && !strstr(buf, "NAN") && !strstr(buf, "inf") &&
+		      !strstr(buf, "INF"), "no nan/inf written: %s", buf);
+	}
 	remove(path);
+
+	/* Failed rename (target is a directory) must remove the .new temporary file. */
+	rmdir(dir_path);
+	remove(dir_tmp);
+	CHECK(mkdir(dir_path, 0700) == 0, "create blocking directory");
+	CHECK(dl_learned_save(dir_path, "balanced", a) < 0, "rename over directory fails");
+	CHECK(access(dir_tmp, F_OK) != 0 && errno == ENOENT, "temp file unlinked on rename error");
+	remove(dir_tmp);
+	rmdir(dir_path);
+
+	/* Paths longer than 512 bytes must work up to PATH_MAX, and overlong paths return -ENAMETOOLONG. */
+	{
+		char base[] = "/tmp/dl-long-XXXXXX";
+		char long_path[800];
+		char *d = mkdtemp(base);
+
+		CHECK(d != NULL, "create temp dir for long path");
+		if (d) {
+			size_t off = (size_t)snprintf(long_path, sizeof(long_path), "%s", d);
+
+			for (int i = 0; i < 8; i++)
+				off += (size_t)snprintf(long_path + off, sizeof(long_path) - off,
+							"/subdir-%02d-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+							i);
+			snprintf(long_path + off, sizeof(long_path) - off, "/learned");
+			CHECK(strlen(long_path) > 520, "long path exceeds 520 bytes");
+			CHECK(dl_learned_save(long_path, "balanced", a) == 0,
+			      "save at >520-byte nested path");
+			dl_learned_load(long_path, "balanced", r);
+			CHECK(fabs(r[0] - 0.1) < 1e-6 && fabs(r[4] - 0.3) < 1e-6,
+			      "load back from >520-byte nested path");
+			remove(long_path);
+			while (strlen(long_path) > strlen(d)) {
+				char *slash = strrchr(long_path, '/');
+
+				if (!slash)
+					break;
+				*slash = '\0';
+				rmdir(long_path);
+			}
+			rmdir(d);
+		}
+	}
+	{
+		char overlong[PATH_MAX + 32];
+
+		memset(overlong, 'a', sizeof(overlong) - 1);
+		overlong[0] = '/';
+		overlong[10] = '/';
+		overlong[sizeof(overlong) - 1] = '\0';
+		CHECK(dl_learned_save(overlong, "balanced", a) == -ENAMETOOLONG,
+		      "overlong path rejected with ENAMETOOLONG");
+	}
 }
 
 /* A pick moves the curve through it, a little, locally, and keeps it rising. */
