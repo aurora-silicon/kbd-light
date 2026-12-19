@@ -245,7 +245,8 @@ static void open_keyboards(bool builtin_only)
 		if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits) >= 0 &&
 		    test_bit(bits, KEY_A) &&
 		    (!builtin_only ||
-		     (ioctl(fd, EVIOCGID, &id) >= 0 && id.bustype == BUS_SPI)))
+		     (ioctl(fd, EVIOCGID, &id) >= 0 &&
+		      (id.bustype == BUS_SPI || id.bustype == BUS_HOST))))
 			kbd_fd[kbd_count++] = fd;
 		else
 			close(fd);
