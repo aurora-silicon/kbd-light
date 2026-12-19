@@ -58,7 +58,7 @@ struct config {
 
 static volatile sig_atomic_t stop;
 
-/* Event devices with letter keys: the built-in keyboard and external ones. */
+/* Event devices that can reset the keyboard idle timer. */
 static int kbd_fd[MAX_KEYBOARDS];
 static int kbd_count;
 
@@ -219,8 +219,8 @@ static void close_keyboards(void)
 	kbd_count = 0;
 }
 
-/* Open every event device that has the A key. */
-static void open_keyboards(void)
+/* Open keyboard event devices, optionally excluding external keyboards. */
+static void open_keyboards(bool builtin_only)
 {
 	unsigned long bits[(KEY_MAX + LONG_BITS) / LONG_BITS];
 	struct dirent *de;
@@ -232,6 +232,7 @@ static void open_keyboards(void)
 		return;
 	while ((de = readdir(dir)) && kbd_count < MAX_KEYBOARDS) {
 		char path[300];
+		struct input_id id;
 		int fd;
 
 		if (strncmp(de->d_name, "event", 5))
@@ -241,7 +242,11 @@ static void open_keyboards(void)
 		if (fd < 0)
 			continue;
 		memset(bits, 0, sizeof(bits));
-		if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits) >= 0 && test_bit(bits, KEY_A))
+		if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits) >= 0 &&
+		    test_bit(bits, KEY_A) &&
+		    (!builtin_only ||
+		     (ioctl(fd, EVIOCGID, &id) >= 0 &&
+		      (id.bustype == BUS_SPI || id.bustype == BUS_HOST))))
 			kbd_fd[kbd_count++] = fd;
 		else
 			close(fd);
@@ -451,9 +456,11 @@ int main(int argc, char **argv)
 		.idle_pct = env_percent("AURORA_KBD_LIGHT_IDLE_PERCENT", 0),
 	};
 	char *led_dir, *als_path, bright_path[512], max_path[512];
+	const char *builtin_only_env = getenv("AURORA_KBD_LIGHT_BUILTIN_ONLY");
 	double log_lux = NAN, last_t, last_als_t = -1, hold_log_lux = 0;
 	long max, cur, written = -1, auto_last = -1, hold_level = 0, target, idle_level;
 	bool hold = false, off_latch = false, write_failed = false, was_dark = false;
+	bool builtin_only = builtin_only_env && !strcmp(builtin_only_env, "1");
 	/* relight: lit when it went dark */
 	bool relight = false, als_paused = false;
 	/* dimmed: capped at the idle level now; dim_shown: that level is what was last shown */
@@ -492,12 +499,13 @@ int main(int argc, char **argv)
 	lid_fd = open_lid();
 	idle_level = lround(max * c.idle_pct / 100.0);
 	if (c.idle_s > 0)
-		open_keyboards();
+		open_keyboards(builtin_only);
 	fprintf(stderr, "keyboard backlight %s (max %ld), light sensor %s, lid switch %s\n",
 		led_dir, max, als_path, lid_fd >= 0 ? "found" : "not found");
 	if (c.idle_s > 0)
-		fprintf(stderr, "dims to %d%% after %g s without a key press (%d keyboards)\n",
-			c.idle_pct, c.idle_s, kbd_count);
+		fprintf(stderr, "dims to %d%% after %g s without a key press on %s (%d keyboards)\n",
+			c.idle_pct, c.idle_s,
+			builtin_only ? "the built-in keyboard" : "any keyboard", kbd_count);
 
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
@@ -519,7 +527,7 @@ int main(int argc, char **argv)
 		if (c.idle_s > 0 && t - kbd_scan_t > RESCAN_S) {
 			/* Keyboards come and go. */
 			kbd_scan_t = t;
-			open_keyboards();
+			open_keyboards(builtin_only);
 		}
 		/* Waking from suspend counts as a key press and may have missed the lid close. */
 		if (resumed) {
