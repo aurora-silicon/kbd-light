@@ -40,7 +40,7 @@
 #define DISPLAYS_OFF_S 1.0	/* displays dark this long: backlight off */
 #define SETTLE_RISE 1.25	/* a rise this large: the lid is still opening */
 #define SETTLE_STEADY_MS (4 * TICK_MS)	/* no such rise this long: reading the room */
-#define DEFAULT_IDLE_S 0	/* idle timeout; 0 (default, as macOS) never dims */
+#define DEFAULT_IDLE_S 30	/* idle timeout; 0 never dims */
 #define RESCAN_S 30		/* look for new keyboards this often */
 #define MAX_KEYBOARDS 16
 #define LONG_BITS (8 * sizeof(long))
