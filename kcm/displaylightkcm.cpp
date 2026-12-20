@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "displaylightkcm.h"
 
+#include <KLocalizedString>
 #include <KPluginFactory>
 #include <KScreen/Config>
 #include <KScreen/GetConfigOperation>
@@ -11,6 +12,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMetaProperty>
+#include <QProcess>
 #include <QQmlEngine>
 #include <QStandardPaths>
 #include <QTextStream>
@@ -19,6 +21,7 @@
 #include <array>
 #include <cmath>
 
+#include "kbd-config.h"
 #include "profiles.h"
 
 K_PLUGIN_CLASS_WITH_JSON(DisplayLightKcm, "kcm_aurora_display_light.json")
@@ -76,6 +79,9 @@ bool hasPlasmaAutoBrightness(const KScreen::OutputPtr &output)
 DisplayLightKcm::DisplayLightKcm(QObject *parent, const KPluginMetaData &data)
     : KQuickManagedConfigModule(parent, data)
     , m_settings(new DisplayLightSettings(this))
+    , m_kbdLight(QStandardPaths::findExecutable(QStringLiteral("aurora-kbd-light")))
+    , m_kbdIdleSaved(KBD_IDLE_DEFAULT)
+    , m_kbdIdle(KBD_IDLE_DEFAULT)
 {
     qmlRegisterAnonymousType<DisplayLightSettings>("org.aurora.displaylight", 1);
     qmlRegisterUncreatableType<DisplayLightKcm>("org.aurora.displaylight", 1, 0, "DisplayLightKcm", QStringLiteral("the page's module, for its enums"));
@@ -99,6 +105,85 @@ DisplayLightKcm::DisplayLightKcm(QObject *parent, const KPluginMetaData &data)
         connect(m_settings, enabled.notifySignal(), this, metaObject()->method(metaObject()->indexOfSignal("modeChanged()")));
     }
     readScreens();
+    readKeyboardIdle();
+}
+
+void DisplayLightKcm::readKeyboardIdle()
+{
+    double idle = KBD_IDLE_DEFAULT;
+    // missing, unset or invalid: the service uses the default too
+    kbd_conf_read_idle(KBD_CONF_PATH, &idle);
+    m_kbdIdleSaved = m_kbdIdle = idle;
+    m_kbdIdleOverridden = kbd_env_overrides_idle(KBD_ENV_PATH) > 0;
+    Q_EMIT keyboardIdleChanged();
+}
+
+void DisplayLightKcm::applyKeyboardIdle()
+{
+    if (m_kbdLight.isEmpty() || m_kbdIdleApplying) {
+        return;
+    }
+    m_kbdIdleApplying = true;
+    auto *setter = new QProcess(this);
+    setter->setProcessChannelMode(QProcess::MergedChannels);
+    connect(setter, &QProcess::finished, this, [this, setter](int code, QProcess::ExitStatus status) {
+        setter->deleteLater();
+        m_kbdIdleApplying = false;
+        const double wanted = m_kbdIdle;
+        if (status == QProcess::NormalExit && code == 0) {
+            m_kbdIdleError.clear();
+        } else {
+            // 126/127 from pkexec: not authorized or dismissed
+            const QString out = QString::fromLocal8Bit(setter->readAll()).trimmed();
+            m_kbdIdleError = out.isEmpty() || code == 126 || code == 127 ? i18n("The keyboard backlight setting was not changed.") : out;
+        }
+        readKeyboardIdle(); // what the file has now
+        m_kbdIdle = wanted; // still the choice on the page; Apply stays on if it didn't take
+        Q_EMIT keyboardIdleChanged();
+        settingsChanged();
+    });
+    connect(setter, &QProcess::errorOccurred, this, [this, setter](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) {
+            return;
+        }
+        setter->deleteLater();
+        m_kbdIdleApplying = false;
+        m_kbdIdleError = i18n("Could not run %1.", m_kbdLight);
+        Q_EMIT keyboardIdleChanged();
+        settingsChanged();
+    });
+    setter->start(m_kbdLight, {QStringLiteral("--set-idle"), QString::number(m_kbdIdle)});
+}
+
+bool DisplayLightKcm::keyboardAvailable() const
+{
+    return !m_kbdLight.isEmpty();
+}
+
+double DisplayLightKcm::keyboardIdle() const
+{
+    return m_kbdIdle;
+}
+
+void DisplayLightKcm::setKeyboardIdle(double seconds)
+{
+    double checked;
+    if (kbd_parse_idle(QByteArray::number(seconds, 'g', 10).constData(), &checked) || checked == m_kbdIdle) {
+        return;
+    }
+    m_kbdIdle = checked;
+    Q_EMIT keyboardIdleChanged();
+    settingsChanged();
+}
+
+bool DisplayLightKcm::keyboardIdleOverridden() const
+{
+    return m_kbdIdleOverridden;
+}
+
+QString DisplayLightKcm::keyboardIdleError() const
+{
+    return m_kbdIdleError;
 }
 
 void DisplayLightKcm::readScreens()
@@ -172,6 +257,8 @@ void DisplayLightKcm::load()
     m_plasmaWanted = m_plasmaOn;
     Q_EMIT modeChanged();
     readScreens();
+    m_kbdIdleError.clear();
+    readKeyboardIdle();
 }
 
 void DisplayLightKcm::save()
@@ -181,6 +268,9 @@ void DisplayLightKcm::save()
     if (m_plasmaWanted != m_plasmaOn) {
         applyPlasma(m_plasmaWanted);
     }
+    if (m_kbdIdle != m_kbdIdleSaved) {
+        applyKeyboardIdle();
+    }
 }
 
 void DisplayLightKcm::defaults()
@@ -188,17 +278,19 @@ void DisplayLightKcm::defaults()
     KQuickManagedConfigModule::defaults();
     m_plasmaWanted = false;
     Q_EMIT modeChanged();
+    m_kbdIdle = KBD_IDLE_DEFAULT;
+    Q_EMIT keyboardIdleChanged();
     settingsChanged();
 }
 
 bool DisplayLightKcm::isSaveNeeded() const
 {
-    return m_plasmaWanted != m_plasmaOn;
+    return m_plasmaWanted != m_plasmaOn || (keyboardAvailable() && m_kbdIdle != m_kbdIdleSaved);
 }
 
 bool DisplayLightKcm::isDefaults() const
 {
-    return !m_plasmaWanted;
+    return !m_plasmaWanted && (!keyboardAvailable() || m_kbdIdle == KBD_IDLE_DEFAULT);
 }
 
 DisplayLightSettings *DisplayLightKcm::settings() const
