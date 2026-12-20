@@ -6,9 +6,34 @@
 - **Follows the room:** the keyboard is at its brightest in the dark and fades out as the room gets brighter. Above `ON_LUX` it stays off; once lit, it stays on until `OFF_LUX`. Changes fade over about half a second.
 - **Respects manual changes:** a change made by anyone else wins. Turning the backlight off (for example from the desktop's slider, or the desktop's idle dimming) keeps it off until it is turned on again. Any other level holds until the room's light changes about fourfold. When the desktop restores the last automatic level after idle dimming, automatic control resumes.
 - **Lid and display sleep:** with the lid closed, or once every connected display has been powered off for a second (as when the desktop blanks the screens), the backlight is off. It fades back in when a display wakes, to the held level if one was set. The light sensor sits in the lid, so it is not read while the lid is closed or the displays sleep, nor, after the lid opens or a display wakes, until its reading stops rising: the level comes back as it was before.
-- **Idle keyboard:** after 30 seconds without a key press or trackpad use, the backlight fades out; it also goes out when the displays sleep or the lid closes. A key press, touching or moving on the trackpad, or moving or clicking a mouse lights it again. `AURORA_KBD_LIGHT_IDLE_SECONDS` changes the timeout (0: never; macOS offers 5, 10, 30, 60 and 300 s). Only the timing of key and pointer events is used, never their content. A key press, touching or moving on the trackpad, moving or clicking a mouse, a brightness adjustment above zero, a resume from suspend, or opening the lid or waking a display starts the timer again. Only the timing of key and pointer events is used, never their content. Set `AURORA_KBD_LIGHT_IDLE_SECONDS=0` to let the desktop handle idle dimming.
+- **Idle keyboard:** after 30 seconds without a key press or trackpad use, the backlight fades out; it also goes out when the displays sleep or the lid closes. A key press, touching or moving on the trackpad, or moving or clicking a mouse lights it again. A brightness adjustment above zero, a resume from suspend, or opening the lid or waking a display also starts the timer again. Only the timing of key and pointer events is used, never their content. The timeout is a setting, like macOS's "Turn keyboard backlight off after inactivity" ([below](#turning-off-after-inactivity)); with it set to never, the desktop's own idle dimming is left to work alone.
 
-It reads the light sensor and writes the LED through sysfs, and reads the lid switch (and, for the idle setting, the keyboards and pointing devices) through evdev, so it needs nothing beyond libc. It works with any desktop and runs as a system service. It finds the first LED named `*kbd_backlight` and the first IIO device with `in_illuminance_input` (`aop-sensors-als` on Apple silicon). Without either it exits quietly.
+It reads the light sensor and writes the LED through sysfs, and reads the lid switch (and, for the idle setting, the keyboards and pointing devices) through evdev and its settings file through inotify, so it needs nothing beyond libc. It works with any desktop and runs as a system service. It finds the first LED named `*kbd_backlight` and the first IIO device with `in_illuminance_input` (`aop-sensors-als` on Apple silicon). Without either it exits quietly.
+
+## Turning off after inactivity
+
+How long the keyboard may go without input before the backlight turns off is `IdleSeconds` in
+`/etc/aurora-kbd-light.conf`: from 0 to 3600 seconds, or `never` (0). Without the file, or without a valid value in
+it, the timeout is 30 seconds. macOS offers 5 s, 10 s, 30 s, 1 min, 5 min and never.
+
+```ini
+IdleSeconds=30
+```
+
+The service notices when the file changes (`systemctl reload aurora-kbd-light` makes it read the file at once too); a
+new timeout counts from the moment it is set. For compatibility, `AURORA_KBD_LIGHT_IDLE_SECONDS` in
+`/etc/default/aurora-kbd-light`, if set, overrides the file.
+
+Any desktop user can change it:
+
+- **Command line** (GNOME, Hyprland, Sway, any desktop): `aurora-kbd-light --set-idle 60`, or
+  `aurora-kbd-light --set-idle never`. `aurora-kbd-light --get-idle` prints the setting. Run as a user, `--set-idle`
+  checks the value and then asks polkit through `pkexec` (action `org.aurorasilicon.kbd-light.set-idle`, installed by
+  `make install`): the user at the machine is allowed without a password, as for the backlight's brightness; a remote
+  or inactive session needs an administrator's. Only that program with `--set-idle` gets this; the file is replaced
+  atomically and other lines in it are kept.
+- **Plasma:** the System Settings page (*Display & Monitor → Auto-Brightness*, [below](#settings-1)) has a *Keyboard
+  Backlight* section with the macOS choices; Apply runs the same command.
 
 ## Settings
 
@@ -21,7 +46,7 @@ Set these in `/etc/default/aurora-kbd-light`:
 | `AURORA_KBD_LIGHT_OFF_LUX` | 120 | Above this it goes off again |
 | `AURORA_KBD_LIGHT_MIN_PERCENT` | 10 | Level just after it comes on |
 | `AURORA_KBD_LIGHT_MAX_PERCENT` | 50 | Level in the dark |
-| `AURORA_KBD_LIGHT_IDLE_SECONDS` | 30 | Dim after this many seconds without a key press or trackpad use (0: never) |
+| `AURORA_KBD_LIGHT_IDLE_SECONDS` | unset | Overrides `IdleSeconds` in `/etc/aurora-kbd-light.conf` ([above](#turning-off-after-inactivity)) when set: dim after this many seconds without a key press or trackpad use (0: never) |
 | `AURORA_KBD_LIGHT_IDLE_PERCENT` | 0 | Level while dimmed, if lower than the current one (0: off) |
 | `AURORA_KBD_LIGHT_UNLOCK_PERCENT` | 50 | Level at the disk password prompt, before the service starts (0: off). Read when the initramfs is built |
 
@@ -124,7 +149,9 @@ The service keeps its state in `$XDG_RUNTIME_DIR/aurora-display-light/status` (l
 brightness drives the built-in screen (this one, Plasma's own, or none; choosing one turns the other off, Plasma's
 through libkscreen), the
 profile (and the custom curve's five points), the response, learning, forgetting what was learned, and a graph of the
-curve with the room's light and the screen's level live.
+curve with the room's light and the screen's level live. When `aurora-kbd-light` is installed, a *Keyboard Backlight*
+section sets when the keyboard backlight turns off after inactivity (5 s, 10 s, 30 s, 1 min, 5 min or never; see
+[above](#turning-off-after-inactivity)).
 
 ```sh
 cmake -B kcm/build -S kcm -DCMAKE_INSTALL_PREFIX=/usr

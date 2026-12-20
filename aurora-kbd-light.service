@@ -6,6 +6,8 @@ ConditionPathExistsGlob=/sys/class/leds/*kbd_backlight
 
 [Service]
 ExecStart=/usr/bin/aurora-kbd-light
+# Re-reads /etc/aurora-kbd-light.conf (it also notices changes by itself)
+ExecReload=/bin/kill -HUP $MAINPID
 EnvironmentFile=-/etc/default/aurora-kbd-light
 Restart=on-failure
 RestartSec=5

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Aurora Silicon</vendor>
+  <vendor_url>https://github.com/aurora-silicon/kbd-light</vendor_url>
+
+  <!--
+    The set-idle option of aurora-kbd-light, run through pkexec, writes
+    /etc/aurora-kbd-light.conf. Like the keyboard backlight's brightness, the
+    user at the machine may change it without a password; anyone else needs
+    an administrator's. Only this program with this first argument matches.
+  -->
+  <action id="org.aurorasilicon.kbd-light.set-idle">
+    <description>Change when the keyboard backlight turns off</description>
+    <message>Authentication is required to change when the keyboard backlight turns off after inactivity</message>
+    <icon_name>input-keyboard</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/aurora-kbd-light</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--set-idle</annotate>
+  </action>
+</policyconfig>
