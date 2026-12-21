@@ -40,8 +40,8 @@
 #define DISPLAYS_OFF_S 1.0	/* displays dark this long: backlight off */
 #define SETTLE_RISE 1.25	/* a rise this large: the lid is still opening */
 #define SETTLE_STEADY_MS (4 * TICK_MS)	/* no such rise this long: reading the room */
-#define DEFAULT_IDLE_S 30	/* idle keyboard timeout; 0 disables it */
-#define RESCAN_S 30		/* look for new keyboards this often */
+#define DEFAULT_IDLE_S 30	/* idle timeout; 0 never dims */
+#define RESCAN_S 30		/* look for new input devices this often */
 #define MAX_KEYBOARDS 16
 #define LONG_BITS (8 * sizeof(long))
 
@@ -51,14 +51,18 @@ struct config {
 	double off_lux;		/* above: it goes off again */
 	int min_pct;		/* level just after it comes on */
 	int max_pct;		/* level in the dark */
-	double idle_s;		/* no key press this long: dim (0: never) */
+	double idle_s;		/* no input activity this long: dim (0: never) */
 	int idle_pct;		/* level while dimmed */
 	bool verbose;
 };
 
 static volatile sig_atomic_t stop;
 
-/* Event devices that can reset the keyboard idle timer. */
+/*
+ * Event devices that count as activity: anything with letter keys (the
+ * built-in keyboard and external ones) and pointing devices (the trackpad,
+ * mice), so using the trackpad also wakes a dimmed backlight.
+ */
 static int kbd_fd[MAX_KEYBOARDS];
 static int kbd_count;
 
@@ -219,7 +223,7 @@ static void close_keyboards(void)
 	kbd_count = 0;
 }
 
-/* Open keyboard event devices, optionally excluding external keyboards. */
+/* Open keyboard and pointing-device event devices, respecting the filter. */
 static void open_keyboards(bool builtin_only)
 {
 	unsigned long bits[(KEY_MAX + LONG_BITS) / LONG_BITS];
@@ -243,10 +247,11 @@ static void open_keyboards(bool builtin_only)
 			continue;
 		memset(bits, 0, sizeof(bits));
 		if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits) >= 0 &&
-		    test_bit(bits, KEY_A) &&
-		    (!builtin_only ||
-		     (ioctl(fd, EVIOCGID, &id) >= 0 &&
-		      (id.bustype == BUS_SPI || id.bustype == BUS_HOST))))
+		    (builtin_only ?
+		     (test_bit(bits, KEY_A) && ioctl(fd, EVIOCGID, &id) >= 0 &&
+		      (id.bustype == BUS_SPI || id.bustype == BUS_HOST)) :
+		     (test_bit(bits, KEY_A) || test_bit(bits, BTN_TOUCH) ||
+		      test_bit(bits, BTN_TOOL_FINGER) || test_bit(bits, BTN_LEFT))))
 			kbd_fd[kbd_count++] = fd;
 		else
 			close(fd);
@@ -306,11 +311,13 @@ static double suspended_s(void)
 }
 
 /*
- * Wait ms, noting the time of the last key press in *last_key. Only the
- * timing of key events is used. Always returns on a lid switch event; with
- * wake set, also returns at the first key press.
+ * Wait ms, noting the time of the last key press or pointer use (trackpad
+ * touch or movement, mouse movement or click) in *last_key. Only the timing
+ * of input events is used, never their content. Always returns on a lid switch
+ * event; with wake set, also returns at the first activity event.
  */
-static void wait_ms(int ms, int *lid_fd, double *last_key, bool wake)
+static void wait_ms(int ms, int *lid_fd, double *last_key, bool builtin_only,
+		    bool wake)
 {
 	double end = now_s() + ms / 1000.0;
 	struct pollfd p[MAX_KEYBOARDS + 1];
@@ -365,7 +372,9 @@ static void wait_ms(int ms, int *lid_fd, double *last_key, bool wake)
 				continue;
 			while ((len = read(kbd_fd[i], ev, sizeof(ev))) > 0)
 				for (size_t j = 0; j < (size_t)len / sizeof(ev[0]); j++)
-					if (ev[j].type == EV_KEY && ev[j].value)
+					if ((ev[j].type == EV_KEY && ev[j].value) ||
+					    (!builtin_only &&
+					     (ev[j].type == EV_REL || ev[j].type == EV_ABS)))
 						key = true;
 		}
 		if (key) {
@@ -503,9 +512,10 @@ int main(int argc, char **argv)
 	fprintf(stderr, "keyboard backlight %s (max %ld), light sensor %s, lid switch %s\n",
 		led_dir, max, als_path, lid_fd >= 0 ? "found" : "not found");
 	if (c.idle_s > 0)
-		fprintf(stderr, "dims to %d%% after %g s without a key press on %s (%d keyboards)\n",
+		fprintf(stderr, "dims to %d%% after %g s without activity on %s (%d devices)\n",
 			c.idle_pct, c.idle_s,
-			builtin_only ? "the built-in keyboard" : "any keyboard", kbd_count);
+			builtin_only ? "the built-in keyboard" : "a keyboard or pointing device",
+			kbd_count);
 
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
@@ -535,7 +545,7 @@ int main(int argc, char **argv)
 			settle_reset(&settle, t);
 		}
 		if (read_int(bright_path, &cur)) {
-			wait_ms(TICK_MS, &lid_fd, &last_key, false);
+			wait_ms(TICK_MS, &lid_fd, &last_key, builtin_only, false);
 			continue;
 		}
 
@@ -653,7 +663,7 @@ int main(int argc, char **argv)
 		} else if (off_idle) {
 			target = 0;
 		} else {
-			wait_ms(TICK_MS, &lid_fd, &last_key, false);
+			wait_ms(TICK_MS, &lid_fd, &last_key, builtin_only, false);
 			continue;
 		}
 		/* No key press for a while: no brighter than the idle level. */
@@ -708,7 +718,8 @@ int main(int argc, char **argv)
 		}
 		/* While dimmed or paused off (except closed lid / off_latch), wake on a key press. */
 		wait_ms(fading ? FADE_TICK_MS : pause_als ? IDLE_TICK_MS : TICK_MS,
-			&lid_fd, &last_key, dimmed || (pause_als && !off_latch && !lid));
+			&lid_fd, &last_key, builtin_only,
+			dimmed || (pause_als && !off_latch && !lid));
 	}
 
 	if (lid_fd >= 0)
