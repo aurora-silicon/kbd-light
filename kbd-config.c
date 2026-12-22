@@ -137,9 +137,14 @@ int kbd_conf_write_idle(const char *path, double idle_s)
 
 	in = fopen(path, "re");
 	if (in) {
-		while (getline(&line, &cap, in) >= 0)
-			if (!is_key_line(line, KBD_IDLE_KEY))
-				fputs(line, out);
+		while (getline(&line, &cap, in) >= 0) {
+			if (is_key_line(line, KBD_IDLE_KEY))
+				continue;
+			fputs(line, out);
+			/* The last line may lack its newline: the key needs its own line. */
+			if (!strchr(line, '\n'))
+				fputc('\n', out);
+		}
 		if (ferror(in))
 			ret = -EIO;
 		fclose(in);

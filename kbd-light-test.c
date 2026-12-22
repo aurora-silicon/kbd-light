@@ -186,6 +186,20 @@ static void test_write(void)
 	CHECK(kbd_conf_read_idle(conf, &d) == 0 && d == 60);
 	CHECK(only_conf_in_dir());
 
+	/* a last line without a newline doesn't swallow the new value */
+	put(conf, "# my settings");
+	CHECK(kbd_conf_write_idle(conf, 5) == 0);
+	text = slurp(conf);
+	CHECK(text && !strcmp(text, "# my settings\nIdleSeconds=5\n"));
+	put(conf, "IdleSeconds=10\n# note");
+	CHECK(kbd_conf_write_idle(conf, 60) == 0);
+	text = slurp(conf);
+	CHECK(text && !strcmp(text, "# note\nIdleSeconds=60\n"));
+	put(conf, "Other=1\nIdleSeconds=10");
+	CHECK(kbd_conf_write_idle(conf, 60) == 0);
+	text = slurp(conf);
+	CHECK(text && !strcmp(text, "Other=1\nIdleSeconds=60\n"));
+
 	/* invalid values are refused and the file stays as it was */
 	CHECK(kbd_conf_write_idle(conf, NAN) == -EINVAL);
 	CHECK(kbd_conf_write_idle(conf, INFINITY) == -EINVAL);
