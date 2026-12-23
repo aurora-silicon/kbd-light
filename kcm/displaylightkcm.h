@@ -5,6 +5,7 @@
 #include <KScreen/Types>
 #include <QFileSystemWatcher>
 #include <QHash>
+#include <QString>
 #include <QTimer>
 #include <QVariantMap>
 
@@ -19,6 +20,11 @@
  * automatic brightness drives the built-in screen: this one, Plasma's own
  * (KWin's, which Display Configuration also switches), or none. Choosing one
  * turns the other off, so they never run together.
+ *
+ * It also has the keyboard backlight's one setting, when aurora-kbd-light is
+ * installed: how long without input before it turns off. That is a system
+ * setting (/etc/aurora-kbd-light.conf, read here); Apply changes it with
+ * `aurora-kbd-light --set-idle`, which asks polkit.
  */
 class DisplayLightKcm : public KQuickManagedConfigModule
 {
@@ -31,6 +37,12 @@ class DisplayLightKcm : public KQuickManagedConfigModule
     Q_PROPERTY(bool hasLearned READ hasLearned NOTIFY learnedChanged)
     Q_PROPERTY(Mode mode READ mode WRITE setMode NOTIFY modeChanged)
     Q_PROPERTY(bool plasmaAvailable READ plasmaAvailable NOTIFY modeChanged)
+    Q_PROPERTY(bool keyboardAvailable READ keyboardAvailable CONSTANT)
+    /* Seconds without input before the keyboard backlight turns off; 0: never. */
+    Q_PROPERTY(double keyboardIdle READ keyboardIdle WRITE setKeyboardIdle NOTIFY keyboardIdleChanged)
+    /* The service's environment sets the timeout, so this setting has no effect. */
+    Q_PROPERTY(bool keyboardIdleOverridden READ keyboardIdleOverridden NOTIFY keyboardIdleChanged)
+    Q_PROPERTY(QString keyboardIdleError READ keyboardIdleError NOTIFY keyboardIdleChanged)
 
 public:
     enum Mode {
@@ -52,6 +64,11 @@ public:
     void setMode(Mode mode);
     /* Whether Plasma offers automatic brightness for the built-in screen (it has the light sensor). */
     bool plasmaAvailable() const;
+    bool keyboardAvailable() const;
+    double keyboardIdle() const;
+    void setKeyboardIdle(double seconds);
+    bool keyboardIdleOverridden() const;
+    QString keyboardIdleError() const;
 
     void load() override;
     void save() override;
@@ -72,6 +89,7 @@ Q_SIGNALS:
     void statusChanged();
     void learnedChanged();
     void modeChanged();
+    void keyboardIdleChanged();
 
 protected:
     bool isSaveNeeded() const override;
@@ -79,6 +97,8 @@ protected:
 
 private:
     void readScreens();
+    void readKeyboardIdle();
+    void applyKeyboardIdle();
     void applyPlasma(bool on);
     void readStatus();
     void readLearned();
@@ -93,4 +113,10 @@ private:
     bool m_plasmaAvailable = false;
     bool m_plasmaOn = false; // as KWin has it
     bool m_plasmaWanted = false; // as chosen on this page
+    QString m_kbdLight; // the aurora-kbd-light program, or empty
+    double m_kbdIdleSaved; // as the settings file has it
+    double m_kbdIdle; // as chosen on this page
+    bool m_kbdIdleOverridden = false;
+    bool m_kbdIdleApplying = false;
+    QString m_kbdIdleError;
 };

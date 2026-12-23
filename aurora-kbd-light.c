@@ -10,9 +10,11 @@
  * changes a lot. With the lid closed or the displays asleep the backlight
  * is off, and the light sensor in the lid is not read, so the level comes
  * back as it was. It dims after a time without a key press and
- * comes back at the next one.
+ * comes back at the next one. The idle timeout is a setting
+ * (/etc/aurora-kbd-light.conf, re-read when it changes) that a desktop's
+ * settings page or `aurora-kbd-light --set-idle` changes through polkit.
  *
- * Only sysfs and evdev are used, so this needs nothing beyond libc.
+ * Only sysfs, evdev and inotify are used, so this needs nothing beyond libc.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -26,9 +28,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "kbd-config.h"
+
+#ifndef KBD_LIGHT_BIN
+#define KBD_LIGHT_BIN "/usr/bin/aurora-kbd-light"
+#endif
 
 #define TICK_MS 250		/* sensor poll while steady */
 #define IDLE_TICK_MS 2000	/* poll while backlight is steady and off */
@@ -40,7 +49,6 @@
 #define DISPLAYS_OFF_S 1.0	/* displays dark this long: backlight off */
 #define SETTLE_RISE 1.25	/* a rise this large: the lid is still opening */
 #define SETTLE_STEADY_MS (4 * TICK_MS)	/* no such rise this long: reading the room */
-#define DEFAULT_IDLE_S 30	/* idle timeout; 0 never dims */
 #define RESCAN_S 30		/* look for new input devices this often */
 #define MAX_KEYBOARDS 16
 #define LONG_BITS (8 * sizeof(long))
@@ -57,6 +65,11 @@ struct config {
 };
 
 static volatile sig_atomic_t stop;
+/* The settings file changed, or SIGHUP: read it again. */
+static volatile sig_atomic_t reload;
+/* inotify on the settings file's directory (it is replaced by a rename), or -1 */
+static int conf_fd = -1;
+static const char *conf_name;
 
 /*
  * Event devices that count as activity: anything with letter keys (the
@@ -68,8 +81,87 @@ static int kbd_count;
 
 static void on_signal(int sig)
 {
-	(void)sig;
-	stop = 1;
+	if (sig == SIGHUP)
+		reload = 1;
+	else
+		stop = 1;
+}
+
+/* Watch the settings file's directory; the file itself may not exist yet. */
+static void watch_conf(void)
+{
+	static char dir[4096];
+	char *slash;
+
+	snprintf(dir, sizeof(dir), "%s", KBD_CONF_PATH);
+	slash = strrchr(dir, '/');
+	if (!slash)
+		return;
+	*slash = '\0';
+	conf_name = slash + 1;
+	conf_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	if (conf_fd < 0)
+		return;
+	if (inotify_add_watch(conf_fd, *dir ? dir : "/",
+			      IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM | IN_DELETE) < 0) {
+		fprintf(stderr, "cannot watch %s: %s; reload with SIGHUP\n", KBD_CONF_PATH,
+			strerror(errno));
+		close(conf_fd);
+		conf_fd = -1;
+	}
+}
+
+/* Drain the inotify queue; true if the settings file was among the changes. */
+static bool conf_changed(void)
+{
+	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+	bool changed = false;
+	ssize_t len;
+
+	while ((len = read(conf_fd, buf, sizeof(buf))) > 0) {
+		for (char *p = buf; p < buf + len;) {
+			const struct inotify_event *ev = (const struct inotify_event *)p;
+
+			if ((ev->mask & IN_Q_OVERFLOW) ||
+			    (ev->len && !strcmp(ev->name, conf_name)))
+				changed = true;
+			p += sizeof(*ev) + ev->len;
+		}
+	}
+	return changed;
+}
+
+/*
+ * The idle timeout: AURORA_KBD_LIGHT_IDLE_SECONDS if set (as before there was
+ * a settings file), else IdleSeconds from the settings file, else 30 s.
+ */
+static double read_idle(const char **from)
+{
+	const char *env = getenv(KBD_IDLE_ENV);
+	double d = KBD_IDLE_DEFAULT;
+	int ret;
+
+	if (env && *env) {
+		char *end;
+
+		d = strtod(env, &end);
+		if (!*end && isfinite(d) && d >= 0) {
+			*from = KBD_IDLE_ENV;
+			return d;
+		}
+		fprintf(stderr, "ignoring invalid %s=%s\n", KBD_IDLE_ENV, env);
+		d = KBD_IDLE_DEFAULT;
+	}
+	ret = kbd_conf_read_idle(KBD_CONF_PATH, &d);
+	if (!ret) {
+		*from = KBD_CONF_PATH;
+		return d;
+	}
+	if (ret != -ENOENT && ret != -ENODATA)
+		fprintf(stderr, "ignoring %s: %s\n", KBD_CONF_PATH,
+			ret == -EINVAL ? "invalid " KBD_IDLE_KEY : strerror(-ret));
+	*from = "default";
+	return KBD_IDLE_DEFAULT;
 }
 
 static double env_double(const char *name, double def)
@@ -320,15 +412,15 @@ static void wait_ms(int ms, int *lid_fd, double *last_key, bool builtin_only,
 		    bool wake)
 {
 	double end = now_s() + ms / 1000.0;
-	struct pollfd p[MAX_KEYBOARDS + 1];
+	struct pollfd p[MAX_KEYBOARDS + 2];
 
-	if (!kbd_count && *lid_fd < 0) {
+	if (!kbd_count && *lid_fd < 0 && conf_fd < 0) {
 		sleep_ms(ms);
 		return;
 	}
-	while (!stop) {
+	while (!stop && !reload) {
 		int left = (int)ceil((end - now_s()) * 1000);
-		int nfds = 0, lid_idx = -1;
+		int nfds = 0, lid_idx = -1, conf_idx = -1;
 		bool key = false, lid_ev = false;
 
 		if (left <= 0)
@@ -339,12 +431,18 @@ static void wait_ms(int ms, int *lid_fd, double *last_key, bool builtin_only,
 			lid_idx = nfds++;
 			p[lid_idx] = (struct pollfd){ .fd = *lid_fd, .events = POLLIN };
 		}
+		if (conf_fd >= 0) {
+			conf_idx = nfds++;
+			p[conf_idx] = (struct pollfd){ .fd = conf_fd, .events = POLLIN };
+		}
 		if (!nfds) {
 			sleep_ms(left);
 			return;
 		}
 		if (poll(p, nfds, left) <= 0)
-			return;
+			return;	/* also on a signal: SIGHUP's reload */
+		if (conf_idx >= 0 && (p[conf_idx].revents & POLLIN) && conf_changed())
+			reload = 1;
 		if (lid_idx >= 0) {
 			if (p[lid_idx].revents & (POLLERR | POLLHUP | POLLNVAL)) {
 				close(*lid_fd);
@@ -453,6 +551,71 @@ static long cached_wake_target(const struct config *c, bool hold, long hold_leve
 	return target;
 }
 
+static void usage(FILE *f)
+{
+	fprintf(f,
+		"usage: aurora-kbd-light [-v]          run the service\n"
+		"       aurora-kbd-light --set-idle <seconds|never>\n"
+		"                                      turn the backlight off after this long without\n"
+		"                                      input (0 to %g s; 0 or never: never); asks\n"
+		"                                      polkit when not run as root\n"
+		"       aurora-kbd-light --get-idle    print the setting\n",
+		KBD_IDLE_MAX);
+}
+
+static void warn_env_override(void)
+{
+	if (kbd_env_overrides_idle(KBD_ENV_PATH) > 0)
+		fprintf(stderr, "note: %s sets %s, which overrides this setting\n",
+			KBD_ENV_PATH, KBD_IDLE_ENV);
+}
+
+/* aurora-kbd-light --set-idle: as root, write the setting; otherwise ask polkit to. */
+static int set_idle(const char *arg)
+{
+	char val[32];
+	double d;
+	int ret;
+
+	/* Checked before asking for anything, and again as root. */
+	if (kbd_parse_idle(arg, &d)) {
+		fprintf(stderr, "invalid idle timeout '%s': seconds from 0 to %g, or never\n",
+			arg, KBD_IDLE_MAX);
+		return 2;
+	}
+	snprintf(val, sizeof(val), "%g", d);
+	if (geteuid() != 0) {
+		/* polkit's org.aurorasilicon.kbd-light.set-idle matches this program and argument. */
+		execlp("pkexec", "pkexec", KBD_LIGHT_BIN, "--set-idle", val, (char *)NULL);
+		fprintf(stderr, "cannot run pkexec: %s\n", strerror(errno));
+		return 1;
+	}
+	ret = kbd_conf_write_idle(KBD_CONF_PATH, d);
+	if (ret) {
+		fprintf(stderr, "cannot write %s: %s\n", KBD_CONF_PATH, strerror(-ret));
+		return 1;
+	}
+	warn_env_override();
+	return 0;
+}
+
+/* aurora-kbd-light --get-idle: the setting, in seconds, or "never". */
+static int get_idle(void)
+{
+	double d = KBD_IDLE_DEFAULT;
+	int ret = kbd_conf_read_idle(KBD_CONF_PATH, &d);
+
+	if (ret && ret != -ENOENT && ret != -ENODATA)
+		fprintf(stderr, "ignoring %s: %s\n", KBD_CONF_PATH,
+			ret == -EINVAL ? "invalid " KBD_IDLE_KEY : strerror(-ret));
+	if (d > 0)
+		printf("%g\n", d);
+	else
+		printf("never\n");
+	warn_env_override();
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	struct config c = {
@@ -461,7 +624,6 @@ int main(int argc, char **argv)
 		.off_lux = env_double("AURORA_KBD_LIGHT_OFF_LUX", 120),
 		.min_pct = env_percent("AURORA_KBD_LIGHT_MIN_PERCENT", 10),
 		.max_pct = env_percent("AURORA_KBD_LIGHT_MAX_PERCENT", 50),
-		.idle_s = env_double("AURORA_KBD_LIGHT_IDLE_SECONDS", DEFAULT_IDLE_S),
 		.idle_pct = env_percent("AURORA_KBD_LIGHT_IDLE_PERCENT", 0),
 	};
 	char *led_dir, *als_path, bright_path[512], max_path[512];
@@ -475,12 +637,35 @@ int main(int argc, char **argv)
 	/* dimmed: capped at the idle level now; dim_shown: that level is what was last shown */
 	bool dimmed = false, dim_shown = false;
 	struct settle settle = { 0 };
+	const char *idle_from;
 	double lid_retry_t, dark_since = -1, last_key, kbd_scan_t, suspended;
 	int lid_fd;
 
-	for (int i = 1; i < argc; i++)
-		if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "--verbose"))
+	for (int i = 1; i < argc; i++) {
+		if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "--verbose")) {
 			c.verbose = true;
+		} else if (!strcmp(argv[i], "--set-idle") && i + 1 < argc && argc == 3) {
+			return set_idle(argv[i + 1]);
+		} else if (!strcmp(argv[i], "--get-idle") && argc == 2) {
+			return get_idle();
+		} else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
+			usage(stdout);
+			return 0;
+		} else {
+			usage(stderr);
+			return 2;
+		}
+	}
+	{
+		struct sigaction sa = { .sa_handler = on_signal };
+
+		/* No SA_RESTART: a SIGHUP ends the wait at once. */
+		sigemptyset(&sa.sa_mask);
+		sigaction(SIGTERM, &sa, NULL);
+		sigaction(SIGINT, &sa, NULL);
+		sigaction(SIGHUP, &sa, NULL);
+	}
+	c.idle_s = read_idle(&idle_from);
 	if (c.max_pct > 100)
 		c.max_pct = 100;
 	if (c.min_pct > c.max_pct)
@@ -512,13 +697,15 @@ int main(int argc, char **argv)
 	fprintf(stderr, "keyboard backlight %s (max %ld), light sensor %s, lid switch %s\n",
 		led_dir, max, als_path, lid_fd >= 0 ? "found" : "not found");
 	if (c.idle_s > 0)
-		fprintf(stderr, "dims to %d%% after %g s without activity on %s (%d devices)\n",
+		fprintf(stderr, "dims to %d%% after %g s without activity on %s (%s; %d devices)\n",
 			c.idle_pct, c.idle_s,
 			builtin_only ? "the built-in keyboard" : "a keyboard or pointing device",
-			kbd_count);
-
-	signal(SIGTERM, on_signal);
-	signal(SIGINT, on_signal);
+			idle_from, kbd_count);
+	else
+		fprintf(stderr, "never dims for idle input (%s)\n", idle_from);
+	/* The environment variable, when set, wins: then there is nothing to re-read. */
+	if (strcmp(idle_from, KBD_IDLE_ENV))
+		watch_conf();
 	last_t = lid_retry_t = kbd_scan_t = last_key = now_s();
 	suspended = suspended_s();
 
@@ -529,6 +716,28 @@ int main(int argc, char **argv)
 
 		last_t = t;
 		suspended = s;
+		if (reload) {
+			double idle_s;
+
+			reload = 0;
+			idle_s = read_idle(&idle_from);
+			if (idle_s != c.idle_s) {
+				if (idle_s > 0)
+					fprintf(stderr, "idle timeout now %g s (%s)\n", idle_s,
+						idle_from);
+				else
+					fprintf(stderr, "idle timeout now never (%s)\n", idle_from);
+				c.idle_s = idle_s;
+				/* A new timeout counts from now, as after a key press. */
+				last_key = t;
+				if (idle_s > 0 && !kbd_count) {
+					kbd_scan_t = t;
+					open_keyboards(builtin_only);
+				} else if (idle_s == 0) {
+					close_keyboards();	/* input is not watched when not needed */
+				}
+			}
+		}
 		/* The lid switch can register after this starts. */
 		if (lid_fd < 0 && t - lid_retry_t > 30) {
 			lid_retry_t = t;
@@ -724,6 +933,8 @@ int main(int argc, char **argv)
 
 	if (lid_fd >= 0)
 		close(lid_fd);
+	if (conf_fd >= 0)
+		close(conf_fd);
 	close_keyboards();
 	return 0;
 }

@@ -195,5 +195,57 @@ KCM.SimpleKCM {
                         Math.round(kcm.status.ambient ?? 0), Math.round(kcm.status.nits ?? 0))
             opacity: 0.8
         }
+
+        Kirigami.FormLayout {
+            Layout.fillWidth: true
+            visible: kcm.keyboardAvailable
+
+            Kirigami.Separator {
+                Kirigami.FormData.isSection: true
+                Kirigami.FormData.label: i18n("Keyboard Backlight")
+            }
+
+            QQC2.ComboBox {
+                id: keyboardIdleBox
+                Kirigami.FormData.label: i18n("Turn off after inactivity:")
+                // macOS's choices; a value set by hand elsewhere is listed too
+                readonly property var choices: [
+                    { value: 5, text: i18n("5 seconds") },
+                    { value: 10, text: i18n("10 seconds") },
+                    { value: 30, text: i18n("30 seconds") },
+                    { value: 60, text: i18n("1 minute") },
+                    { value: 300, text: i18n("5 minutes") },
+                    { value: 0, text: i18nc("@item:inlistbox keyboard backlight never turns off", "Never") }
+                ]
+                model: choices.some(c => c.value === kcm.keyboardIdle) ? choices
+                    : choices.concat([{ value: kcm.keyboardIdle, text: i18np("%1 second", "%1 seconds", kcm.keyboardIdle) }])
+                textRole: "text"
+                valueRole: "value"
+                currentIndex: indexOfValue(kcm.keyboardIdle)
+                onActivated: kcm.keyboardIdle = currentValue
+            }
+
+            QQC2.Label {
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 20
+                text: i18n("Without a key press or trackpad use for this long, the keyboard backlight turns off. It also turns off with the screen or the lid. This setting is for every user of this computer.")
+                wrapMode: Text.Wrap
+                font: Kirigami.Theme.smallFont
+                opacity: 0.8
+            }
+
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                visible: kcm.keyboardIdleOverridden
+                type: Kirigami.MessageType.Information
+                text: i18n("AURORA_KBD_LIGHT_IDLE_SECONDS in /etc/default/aurora-kbd-light sets the time instead; remove it there for this setting to apply.")
+            }
+
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                visible: kcm.keyboardIdleError !== ""
+                type: Kirigami.MessageType.Error
+                text: kcm.keyboardIdleError
+            }
+        }
     }
 }
