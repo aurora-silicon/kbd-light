@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "plasma.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -143,6 +144,29 @@ static bool read_value(struct reader *r, int depth, char *str, size_t len, bool 
 			r->p++;
 		return true;
 	}
+}
+
+void dl_plasma_set_sensor(struct dl_plasma *k, double t, enum dl_sensor sensor)
+{
+	if (sensor == DL_SENSOR_ABSENT && !k->gone)
+		k->gone_t = t;
+	if (sensor != DL_SENSOR_UNKNOWN)
+		k->gone = sensor == DL_SENSOR_ABSENT;
+	k->sensor = sensor;
+}
+
+double dl_plasma_time_left(const struct dl_plasma *k, double t)
+{
+	if (!k->automatic)
+		return 0;
+	if (k->sensor != DL_SENSOR_ABSENT)
+		return INFINITY;
+	return fmax(k->gone_t + DL_PLASMA_SENSOR_GONE_S - t, 0);
+}
+
+bool dl_plasma_follows_light(const struct dl_plasma *k, double t)
+{
+	return dl_plasma_time_left(k, t) > 0;
 }
 
 bool dl_plasma_auto_brightness_in(const char *json)
