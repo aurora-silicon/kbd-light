@@ -95,7 +95,8 @@ idle dimming keep working as before.
 - **Desktops:**
   - **Plasma:** the brightness is set through PowerDevil (`org.kde.ScreenBrightness` on the session bus). A change
     from the keys, the slider or another program arrives with its source, so it is told apart from the service's own
-    exactly; it is learned once the level has stayed put for a second. Plasma's idle dimming is applied on top of the
+    exactly. Aurora's KWin takes the value as perceived lightness and says so (`perceivedBrightness` on
+    `org.kde.KWin`); with any other KWin it is a share of the panel's nits. A change is learned once the level has stayed put for a second. Plasma's idle dimming is applied on top of the
     level set here and is not a brightness change at all. PowerDevil's own levels (a power profile's on AC or battery,
     `profile_brightness`; idle dimming on versions before 6.8, `dimming`) are held, not learned; of its own changes
     only the keys (`brightness_key`) are. A change without a source (one PowerDevil only observed, such as the

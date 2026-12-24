@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "panel.h"
+#include "plasma.h"
 
 #define KDE_SERVICE "org.kde.ScreenBrightness"
 #define KDE_PATH "/org/kde/ScreenBrightness"
@@ -117,12 +118,14 @@ static int find_backlight(struct panel *p, const char *name)
 /* Plasma: levels on the bus run from 0 (the lowest still visible) to kde_max. */
 static double kde_to_nits(const struct panel *p, int v)
 {
-	return p->min_nits + (p->max_nits - p->min_nits) * v / p->kde_max;
+	return p->min_nits + (p->max_nits - p->min_nits) *
+				     dl_plasma_to_share((double)v / p->kde_max, p->kde_perceived);
 }
 
 static int nits_to_kde(const struct panel *p, double nits)
 {
-	return (int)lround((nits - p->min_nits) / (p->max_nits - p->min_nits) * p->kde_max);
+	return (int)lround(dl_plasma_from_share((nits - p->min_nits) / (p->max_nits - p->min_nits),
+						p->kde_perceived) * p->kde_max);
 }
 
 #define ECHO_S 2.0
@@ -189,12 +192,35 @@ static int on_displays_changed(sd_bus_message *m, void *userdata, sd_bus_error *
 	return 0;
 }
 
+/*
+ * Whether the running KWin takes a built-in panel's brightness as lightness.
+ * It says so itself; one without the property takes a share of the nits.
+ * Returns < 0 when it gave no answer.
+ */
+static int kde_perceived(struct panel *p)
+{
+	sd_bus_error err = SD_BUS_ERROR_NULL;
+	int perceived = 0, ret;
+
+	ret = sd_bus_get_property_trivial(p->user, "org.kde.KWin", "/KWin", "org.kde.KWin",
+					  "perceivedBrightness", &err, 'b', &perceived);
+	if (ret < 0 && (sd_bus_error_has_name(&err, SD_BUS_ERROR_NO_REPLY) ||
+			sd_bus_error_has_name(&err, SD_BUS_ERROR_TIMEOUT) ||
+			!sd_bus_error_is_set(&err)))
+		perceived = ret;
+	sd_bus_error_free(&err);
+	return perceived;
+}
+
 static bool kde_find_display(struct panel *p)
 {
 	sd_bus_error err = SD_BUS_ERROR_NULL;
 	char **names = NULL;
 	bool found = false;
+	int perceived = kde_perceived(p);
 
+	if (perceived < 0)
+		return false;
 	if (sd_bus_get_property_strv(p->user, KDE_SERVICE, KDE_PATH, KDE_IFACE, "DisplaysDBusNames",
 				     &err, &names) < 0) {
 		sd_bus_error_free(&err);
@@ -217,6 +243,7 @@ static bool kde_find_display(struct panel *p)
 			snprintf(p->kde_display, sizeof(p->kde_display), "%s", *n);
 			p->kde_max = max;
 			p->kde_value = value;
+			p->kde_perceived = perceived;
 			found = true;
 		}
 		sd_bus_error_free(&err);
