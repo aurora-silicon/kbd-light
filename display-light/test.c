@@ -750,6 +750,24 @@ static void test_plasma_follows_light(void)
 	CHECK(n == 0, "still absent after that: the service has it at once (%d s)", n);
 }
 
+/* Plasma's brightness value: a share of the nits, or lightness with Aurora's KWin. */
+static void test_plasma_scale(void)
+{
+	CHECK(dl_plasma_from_share(0.246, false) == 0.246, "a share is passed on");
+	CHECK(dl_plasma_to_share(0.246, false) == 0.246, "and read back");
+	for (int max = 500; max <= 600; max += 100)
+		for (int nits = 1; nits <= max; nits++) {
+			double share = (nits - 1.0) / (max - 1);
+			long v = lround(dl_plasma_from_share(share, true) * 10000);
+			double back = 1 + (max - 1) * dl_plasma_to_share(v / 10000.0, true);
+
+			CHECK(lround(back) == nits, "%d of %d nits reads back %.2f", nits, max, back);
+		}
+	/* KWin's own numbers: half the slider is 93 of 500 nits */
+	CHECK(lround(1 + 499 * dl_plasma_to_share(0.5, true)) == 93, "half the slider");
+	CHECK(dl_plasma_to_share(1, true) == 1 && dl_plasma_to_share(0, true) == 0, "ends");
+}
+
 int main(int argc, char **argv)
 {
 	const char *fixtures = argc > 1 ? argv[1] : "fixtures";
@@ -767,6 +785,7 @@ int main(int argc, char **argv)
 	test_hold();
 	test_plasma_outputs();
 	test_plasma_follows_light();
+	test_plasma_scale();
 	test_fixtures(fixtures);
 	printf("%s\n", failures ? "FAILED" : "all passed");
 	return failures != 0;

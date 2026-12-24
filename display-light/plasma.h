@@ -59,3 +59,11 @@ bool dl_plasma_auto_brightness(const char *path);
 
 /* Path of KWin's output settings; returns 0, or -1 when there is no config directory. */
 int dl_plasma_outputs_path(char *buf, size_t len);
+
+/*
+ * The share of a built-in panel's range (0 to 1, in nits) as Plasma's
+ * brightness value (0 to 1), and back. KWin takes the value as the share
+ * itself, or, with Aurora's patch, as CIE 1931 lightness (perceived).
+ */
+double dl_plasma_from_share(double share, bool perceived);
+double dl_plasma_to_share(double value, bool perceived);

@@ -41,8 +41,8 @@ check: display-light-test kbd-light-test
 	./display-light-test $(DL)/fixtures
 	./kbd-light-test
 
-display-light-bus-test: $(DL)/bus-test.c $(DL)/panel.c $(DL_HEADERS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(DL)/bus-test.c $(DL)/panel.c $(SYSTEMD_LIBS) -lm
+display-light-bus-test: $(DL)/bus-test.c $(DL)/panel.c $(DL)/plasma.c $(DL_HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(DL)/bus-test.c $(DL)/panel.c $(DL)/plasma.c $(SYSTEMD_LIBS) -lm
 
 # Needs dbus-daemon and user namespaces, which package builds may lack, so not part of check.
 check-bus: display-light-bus-test aurora-display-light

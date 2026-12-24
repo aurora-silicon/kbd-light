@@ -216,3 +216,20 @@ int dl_plasma_outputs_path(char *buf, size_t len)
 		return -1;
 	return n < 0 || (size_t)n >= len ? -1 : 0;
 }
+
+double dl_plasma_from_share(double share, bool perceived)
+{
+	if (!perceived)
+		return share;
+	share = fmin(fmax(share, 0), 1);
+	return share > 216.0 / 24389 ? (116 * cbrt(share) - 16) / 100 : share * 24389 / 2700;
+}
+
+double dl_plasma_to_share(double value, bool perceived)
+{
+	double l = fmin(fmax(value, 0), 1) * 100;
+
+	if (!perceived)
+		return value;
+	return l > 8 ? pow((l + 16) / 116, 3) : l * 27 / 24389;
+}

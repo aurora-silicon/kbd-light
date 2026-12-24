@@ -39,6 +39,7 @@ struct panel {
 	char kde_display[128];	/* D-Bus name of the internal display, empty until found */
 	int kde_max;
 	int kde_value;
+	bool kde_perceived;	/* the value is lightness, not a share of the nits */
 	sd_bus_slot *kde_slot;
 	double kde_retry_t;
 	/* levels sent recently: a change without a source that matches one is an echo of ours */
