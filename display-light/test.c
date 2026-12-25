@@ -588,6 +588,59 @@ static int replay(const char *path, const char *response, int *learned)
 	return transitions - 1;	/* not the first sample, which sets the level */
 }
 
+/* The lid opened at t = 100: the sensor climbs from 0 to the room's light in 3 s. */
+static double lid_opened(double t, void *arg)
+{
+	return *(double *)arg * fmin(fmax(t - 100, 0) / 3, 1);
+}
+
+static void test_lid(void)
+{
+	static const char *const responses[] = { "calm", "balanced", "quick" };
+	double room = 120, dark = 0, level;
+	struct dl_controller c;
+	struct dl_params p;
+
+	for (int i = 0; i < 3; i++) {
+		struct run before = { 0 }, after = { 0 }, night = { 0 };
+
+		params(&p, "balanced", responses[i], 500);
+		dl_controller_init(&c, &p, NULL, 100);
+		feed(&c, 0, 30, constant, &room, &before);
+		level = c.shown;
+		dl_controller_restart(&c);
+		feed(&c, 100, 130, lid_opened, &room, &after);
+		CHECK(!after.transitions, "%s: the same room after the lid opened: %d transitions, the last to %.0f nits",
+		      responses[i], after.transitions, after.last_target);
+		CHECK(fabs(c.shown - level) < 1, "%s: %.0f nits before, %.0f after", responses[i], level, c.shown);
+
+		/* a room that did go dark is followed, after a second */
+		dl_controller_restart(&c);
+		feed(&c, 200, 230, constant, &dark, &night);
+		CHECK(night.transitions == 1 && night.first_t < 201.5,
+		      "%s: opened in the dark: %d transitions, the first after %.1f s",
+		      responses[i], night.transitions, night.first_t - 200);
+	}
+
+	/* a level set by hand is kept: from before the lid closed, or set while the sensor climbs */
+	for (int climbing = 0; climbing < 2; climbing++) {
+		struct run r = { 0 };
+
+		params(&p, "balanced", "balanced", 500);
+		dl_controller_init(&c, &p, NULL, 100);
+		feed(&c, 0, 30, constant, &room, &r);
+		if (!climbing)
+			dl_controller_adjusted(&c, 30, 300, DL_ADJUST_HOLD);
+		dl_controller_restart(&c);
+		feed(&c, 100, 101, lid_opened, &room, &r);
+		if (climbing)
+			dl_controller_adjusted(&c, 101, 300, DL_ADJUST_HOLD);
+		feed(&c, 101, 130, lid_opened, &room, &r);
+		CHECK(c.hold && c.shown == 300, "set %s: hold %d, %.0f nits",
+		      climbing ? "while the sensor climbs" : "before the lid closed", c.hold, c.shown);
+	}
+}
+
 static void test_fixtures(const char *dir)
 {
 	char path[512];
@@ -795,6 +848,7 @@ int main(int argc, char **argv)
 	test_steps();
 	test_no_ramp_away();
 	test_hold();
+	test_lid();
 	test_plasma_outputs();
 	test_plasma_follows_light();
 	test_plasma_scale();

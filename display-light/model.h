@@ -117,11 +117,22 @@ struct dl_controller {
 	double target;		/* nits the curve gives for the light */
 	double automatic;	/* the last level this controller set */
 	bool hold;
-	double hold_lux;
+	double hold_lux;	/* the light it was set in, NAN while that isn't known yet */
+	bool settling;		/* samples are watched, not used yet */
+	double settle_max;	/* the highest since the restart, as ln(lux + soft) */
+	double settle_since;	/* when that was last raised */
 };
 
 /* Light changes by this factor end a hold. */
 #define DL_HOLD_RATIO 3.0
+
+/*
+ * The sensor sits in the lid and takes a few seconds to climb back to the
+ * room's light once the lid opens. It has when no sample was this much (as a
+ * factor) above the highest before it for this long (s).
+ */
+#define DL_SETTLE_RISE 1.25
+#define DL_SETTLE_STEADY 1.0
 
 void dl_controller_init(struct dl_controller *c, const struct dl_params *p,
 			const double offset[DL_POINTS], double shown);
@@ -130,7 +141,10 @@ void dl_controller_init(struct dl_controller *c, const struct dl_params *p,
 void dl_controller_set_params(struct dl_controller *c, double t, const struct dl_params *p,
 			      const double offset[DL_POINTS]);
 
-/* Forget the light, as after a wake or the lid opening: the next sample is taken as it is. */
+/*
+ * Forget the light, as after a wake or the lid opening: the samples are used
+ * again once they stop rising. A hold stays.
+ */
 void dl_controller_restart(struct dl_controller *c);
 
 /* Feed a sensor sample. Returns true if a transition started. */

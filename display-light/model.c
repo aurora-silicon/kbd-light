@@ -241,6 +241,22 @@ void dl_controller_restart(struct dl_controller *c)
 	c->ambient.valid = false;
 	c->ambient.recent_count = 0;
 	c->ramp.active = false;
+	c->settling = true;
+	c->settle_max = -INFINITY;
+}
+
+/* Only a rise starts the wait over, so flickering light doesn't keep it going. */
+static bool settled(struct dl_controller *c, double t, double lux)
+{
+	double l = log(lux + LUX_SOFT);
+
+	if (!isfinite(lux) || lux < 0)
+		return false;
+	if (l > c->settle_max + log(DL_SETTLE_RISE)) {
+		c->settle_max = l;
+		c->settle_since = t;
+	}
+	return t - c->settle_since >= DL_SETTLE_STEADY;
 }
 
 bool dl_controller_sample(struct dl_controller *c, double t, double lux)
@@ -248,11 +264,17 @@ bool dl_controller_sample(struct dl_controller *c, double t, double lux)
 	bool was = c->ramp.active;
 	double start = c->ramp.start;
 
+	if (c->settling && !settled(c, t, lux))
+		return false;
+	c->settling = false;
 	if (dl_ambient_sample(&c->ambient, &c->p.response, t, lux) != DL_AMBIENT_CHANGED)
 		return false;
 	if (c->hold) {
-		double ratio = (c->ambient.ambient + 5) / (c->hold_lux + 5);
+		double ratio;
 
+		if (isnan(c->hold_lux))
+			c->hold_lux = c->ambient.ambient;
+		ratio = (c->ambient.ambient + 5) / (c->hold_lux + 5);
 		if (ratio < DL_HOLD_RATIO && ratio > 1 / DL_HOLD_RATIO)
 			return false;
 		c->hold = false;
@@ -291,7 +313,7 @@ bool dl_controller_adjusted(struct dl_controller *c, double t, double nits, enum
 		c->hold = false;
 	} else {
 		c->hold = true;
-		c->hold_lux = lux;
+		c->hold_lux = c->settling ? NAN : lux;
 	}
 	if (c->ambient.valid)
 		dl_ambient_anchor(&c->ambient, lux);

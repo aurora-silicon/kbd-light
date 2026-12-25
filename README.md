@@ -118,7 +118,8 @@ idle dimming keep working as before.
   - For ten seconds after the service starts, the Mac wakes or the lid opens, any change is held, not learned: it may
     be a level the desktop restores.
 - **Lid and display sleep:** with the lid closed (from logind) or every display off, the service leaves the panel
-  alone, and starts over from the light when the display is back.
+  alone, and starts over from the light when the display is back. The light sensor sits in the lid and climbs back over
+  a few seconds, so its readings count again once they stop rising; a level that was held stays held.
 
 It works on every Apple silicon MacBook whose light sensor and panel Linux drives: it looks for the first IIO device
 with `in_illuminance_input` and the first `platform` backlight whose parent is an Apple DCP (device tree compatible
