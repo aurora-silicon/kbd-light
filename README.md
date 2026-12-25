@@ -103,8 +103,13 @@ idle dimming keep working as before.
     compositor's level changing underneath it, or one made through its older interface) is held too: nothing says a
     person made it. A held level stays until it returns to the automatic one or the light changes threefold.
     Plasma (6.6 and later) also has an automatic brightness of its own, in KWin (Display Configuration, "Automatic
-    brightness"); while it is on for the built-in screen (`automaticBrightness` in `~/.config/kwinoutputconfig.json`),
-    the service leaves the panel to it, since the two would fight. The settings page switches between them.
+    brightness"); while it is on for the built-in screen (`automaticBrightness` in `~/.config/kwinoutputconfig.json`)
+    and KWin has a light sensor, the service leaves the panel to it, since the two would fight. KWin reads the light
+    through iio-sensor-proxy; when that has not been running, or has had no light sensor, for ten seconds, Plasma's
+    setting does nothing and the service follows the light. It stops, even in the middle of a transition, as soon as
+    iio-sensor-proxy starts or gets a light sensor: with one, KWin learns every level the service sets as the user's.
+    While the system bus or iio-sensor-proxy doesn't answer, the panel is KWin's. The settings page switches between
+    them.
   - **GNOME** has automatic brightness of its own (Settings, Power); the service steps aside there.
   - **Others** (Hyprland, Sway, ...): the brightness is set through logind (`SetBrightness` on the user's session),
     or the sysfs file if that is writable. A change made by something else can't be told apart from idle dimming
@@ -169,6 +174,8 @@ DESTDIR=... cmake --install kcm/build
   reports and the backlight's own sysfs level.
 - `aurora-display-light --replay FILE [--profile NAME] [--response NAME]` runs the model over a recorded trace (CSV of
   `t,lux[,picked nits]`) and prints what it would do. `make check` replays the light sequences in `display-light/fixtures` (rebuilt from J815 logs).
+- `make check-bus` runs the service on a stand-in for a Mac with Plasma, on private buses, and checks that it sets no
+  level once KWin has, or may have, a light sensor (needs `dbus-daemon` and user namespaces; takes 40 seconds).
 
 ## Build
 

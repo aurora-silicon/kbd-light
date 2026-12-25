@@ -17,8 +17,11 @@
 #ifndef DISPLAY_LIGHT_PANEL_H
 #define DISPLAY_LIGHT_PANEL_H
 
+#include <poll.h>
 #include <stdbool.h>
 #include <systemd/sd-bus.h>
+
+#include "plasma.h"
 
 enum panel_backend {
 	PANEL_KDE,
@@ -43,6 +46,14 @@ struct panel {
 	struct { int value; double t; } kde_sent[64];
 	int kde_sent_next;
 	double now;
+
+	/* Plasma: the light sensor KWin reads, iio-sensor-proxy's on the system bus */
+	enum dl_sensor sensor;
+	bool sensor_running;	/* iio-sensor-proxy is there, with a light sensor or without */
+	sd_bus_slot *sensor_call;	/* the question on its way */
+	double sensor_ask_t;	/* when to ask next, INFINITY when there is nothing to ask */
+	bool system_lost;	/* the system bus was lost, or not there at first */
+	double system_retry_t, system_retry_s;
 
 	/* logind */
 	char session[256];	/* object path of the user's graphical session */
@@ -70,8 +81,12 @@ void panel_close(struct panel *p);
 /* Whether the backend can set the level now (Plasma: PowerDevil is up and the display found). */
 bool panel_ready(struct panel *p, double t);
 
-/* The fd to poll for bus traffic, and the events to wait for. */
-int panel_fd(struct panel *p, short *events);
+/*
+ * The fds to poll for bus traffic (at most PANEL_FDS); returns how many. Cuts
+ * wait (s) short when there is something to do before that.
+ */
+#define PANEL_FDS 2
+int panel_fds(struct panel *p, struct pollfd *fds, double *wait);
 void panel_process(struct panel *p, double t);
 
 /* The level the desktop has set, in nits; < 0 if unknown. */
@@ -81,6 +96,14 @@ double panel_level(struct panel *p);
 double panel_sysfs_level(struct panel *p);
 
 int panel_set(struct panel *p, double nits);
+
+/*
+ * Plasma: whether KWin has a light sensor, by everything the system bus has
+ * sent so far. Reopens the system bus when it was lost. With set, a level is
+ * about to be set: what may have changed without a signal is asked again
+ * first, and the answer waited for.
+ */
+enum dl_sensor panel_sensor(struct panel *p, double t, bool set);
 
 /* The lid is closed, or every connected display is off. */
 bool panel_dark(struct panel *p);

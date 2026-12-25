@@ -690,6 +690,66 @@ static void test_ambient_nonfinite(void)
 	CHECK(changed >= 1, "tracker still responds after +inf sample: %d", changed);
 }
 
+/* Ask at every second from t to t + len whether KWin has the panel; returns for how many it has. */
+static int plasma_seconds(struct dl_plasma *k, double *t, int len, enum dl_sensor sensor)
+{
+	int follows = 0;
+
+	for (int i = 0; i < len; i++, *t += 1) {
+		dl_plasma_set_sensor(k, *t, sensor);
+		follows += dl_plasma_follows_light(k, *t);
+	}
+	return follows;
+}
+
+static void test_plasma_follows_light(void)
+{
+	const int gone = (int)DL_PLASMA_SENSOR_GONE_S;
+	struct dl_plasma k = { 0 };
+	double t = 1000, left;
+	int n;
+
+	n = plasma_seconds(&k, &t, 60, DL_SENSOR_PRESENT);
+	CHECK(n == 0, "the setting off, with a sensor: the service has the panel (%d s)", n);
+
+	k.automatic = true;
+	n = plasma_seconds(&k, &t, 600, DL_SENSOR_PRESENT);
+	CHECK(n == 600, "the setting on, with a sensor: KWin has the panel throughout (%d s)", n);
+
+	n = plasma_seconds(&k, &t, gone / 2, DL_SENSOR_ABSENT);
+	CHECK(n == gone / 2, "iio-sensor-proxy restarting: KWin keeps it (%d s)", n);
+	n = plasma_seconds(&k, &t, 60, DL_SENSOR_PRESENT);
+	CHECK(n == 60, "and has it after the restart (%d s)", n);
+
+	/* the time runs from when the sensor is first seen absent, not from when it was last there */
+	t += 1.9;
+	dl_plasma_set_sensor(&k, t, DL_SENSOR_ABSENT);
+	left = dl_plasma_time_left(&k, t);
+	CHECK(left == DL_PLASMA_SENSOR_GONE_S, "%.1f s left when the sensor is seen gone", left);
+	n = plasma_seconds(&k, &t, 600, DL_SENSOR_ABSENT);
+	CHECK(n == gone, "the sensor gone for good: the service takes over (%d s)", n);
+	n = plasma_seconds(&k, &t, 1, DL_SENSOR_PRESENT);
+	CHECK(n == 1, "the sensor back: KWin has it at once");
+
+	k.automatic = false;
+	n = plasma_seconds(&k, &t, 60, DL_SENSOR_PRESENT);
+	CHECK(n == 0, "the setting turned off: the service has it at once (%d s)", n);
+
+	/* nothing known yet, or a system bus that never answers */
+	k = (struct dl_plasma){ .automatic = true };
+	CHECK(dl_plasma_follows_light(&k, t), "nothing known at the start: KWin has it");
+	n = plasma_seconds(&k, &t, 600, DL_SENSOR_UNKNOWN);
+	CHECK(n == 600, "nothing known for long: KWin keeps it (%d s)", n);
+
+	/* no iio-sensor-proxy at all, as on a system that doesn't enable it */
+	n = plasma_seconds(&k, &t, 600, DL_SENSOR_ABSENT);
+	CHECK(n == gone, "the setting on, never a sensor: the service has it after %d s (%d s)", gone, n);
+	n = plasma_seconds(&k, &t, 30, DL_SENSOR_UNKNOWN);
+	CHECK(n == 30, "not known any more: KWin has it at once (%d s)", n);
+	n = plasma_seconds(&k, &t, 60, DL_SENSOR_ABSENT);
+	CHECK(n == 0, "still absent after that: the service has it at once (%d s)", n);
+}
+
 /* Plasma's brightness value: a share of the nits, or lightness with Aurora's KWin. */
 static void test_plasma_scale(void)
 {
@@ -724,6 +784,7 @@ int main(int argc, char **argv)
 	test_no_ramp_away();
 	test_hold();
 	test_plasma_outputs();
+	test_plasma_follows_light();
 	test_plasma_scale();
 	test_fixtures(fixtures);
 	printf("%s\n", failures ? "FAILED" : "all passed");

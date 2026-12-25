@@ -240,6 +240,19 @@ static void reload(struct dl_controller *c, struct dl_settings *s, const struct 
 		     dl_nits(&c->p, c->ramp.from), c->target, c->ramp.length);
 }
 
+/*
+ * Whether KWin has the panel now that a level is about to be set. Its light
+ * sensor may have come since the last look, and from then on KWin takes every
+ * level set by another program for the user's choice, and learns it.
+ */
+static bool plasma_took_panel(struct dl_plasma *k, struct panel *pn, double t)
+{
+	if (!k->automatic)
+		return false;
+	dl_plasma_set_sensor(k, t, panel_sensor(pn, t, true));
+	return dl_plasma_follows_light(k, t);
+}
+
 static int run(const char *trace_path)
 {
 	struct dl_settings s;
@@ -252,6 +265,7 @@ static int run(const char *trace_path)
 	double sample_t = -1, dark_t = -1, status_t = -1, grace_until, suspended;
 	bool dark = false, kde, kde_guessed, was_ready = false, foreign_seen = false, plasma_auto = false;
 	bool set_failing = false;
+	struct dl_plasma plasma = { 0 };
 	double kde_check_t = -1;
 	int exit_code = 0;
 	FILE *trace = NULL;
@@ -287,11 +301,12 @@ static int run(const char *trace_path)
 	dl_state_path(state_path, sizeof(state_path));
 	state_name = strrchr(state_path, '/') ? strrchr(state_path, '/') + 1 : state_path;
 	watched[1] = state_name;
-	/* Plasma's own automatic brightness, when it is on, has the panel */
+	/* Plasma's own automatic brightness, when it is on and works, has the panel */
 	if (kde && !dl_plasma_outputs_path(outputs_path, sizeof(outputs_path)))
-		plasma_auto = dl_plasma_auto_brightness(outputs_path);
+		plasma.automatic = dl_plasma_auto_brightness(outputs_path);
 	else
 		watched[2] = NULL;
+	plasma_auto = dl_plasma_follows_light(&plasma, t0);
 	dl_settings_params(&s, pn.max_nits, &params);
 	dl_learned_load(state_path, s.profile, offset);
 	dl_controller_init(&c, &params, offset, -1);
@@ -327,10 +342,8 @@ static int run(const char *trace_path)
 	while (!stop) {
 		double t = now_s(), susp = clock_s(CLOCK_BOOTTIME) - t, wait = SAMPLE_S, nits;
 		const char *event = "";
-		struct pollfd fds[2];
-		int nfds = 0;
-		short events = 0;
-		int bus_fd;
+		struct pollfd fds[PANEL_FDS + 1];
+		int nfds;
 
 		/* After a wake the light is different and the desktop restores its own level. */
 		if (susp - suspended > 2) {
@@ -345,10 +358,19 @@ static int run(const char *trace_path)
 			reload(&c, &s, &pn, state_path, t);
 			event = "settings";
 		}
-		if (changed & 4 && dl_plasma_auto_brightness(outputs_path) != plasma_auto) {
+		if (changed & 4)
+			plasma.automatic = dl_plasma_auto_brightness(outputs_path);
+		if (kde)
+			dl_plasma_set_sensor(&plasma, t, panel_sensor(&pn, t, false));
+		if (dl_plasma_follows_light(&plasma, t) != plasma_auto) {
 			plasma_auto = !plasma_auto;
-			info("%s", plasma_auto ? "Plasma's own automatic brightness was turned on; leaving the brightness to it"
-					 : "Plasma's own automatic brightness was turned off; following the light again");
+			if (plasma_auto)
+				info("Plasma's own automatic brightness is on; leaving the brightness to it");
+			else if (plasma.automatic)
+				say("Plasma's own automatic brightness is on but has no light sensor "
+				    "(iio-sensor-proxy); following the light here");
+			else
+				info("Plasma's own automatic brightness was turned off; following the light again");
 			event = "settings";
 		}
 		panel_process(&pn, t);
@@ -363,7 +385,7 @@ static int run(const char *trace_path)
 						kde ? "plasma" : "logind" });
 				status_t = t;
 			}
-			wait = 1;
+			wait = plasma_auto ? fmin(1, dl_plasma_time_left(&plasma, t)) : 1;
 			goto sleep;
 		}
 		if (!was_ready) {
@@ -416,8 +438,11 @@ static int run(const char *trace_path)
 				 * A step of a transition that was on its way when the change
 				 * came in may have landed after it: put the chosen level back.
 				 */
-				if (fabs(panel_level(&pn) - pn.foreign_nits) > 0.5)
+				if (fabs(panel_level(&pn) - pn.foreign_nits) > 0.5) {
+					if (plasma_took_panel(&plasma, &pn, t))
+						continue;
 					panel_set(&pn, pn.foreign_nits);
+				}
 				if (dl_controller_adjusted(&c, t, pn.foreign_nits, how)) {
 					dl_learned_save(state_path, s.profile, c.offset);
 					/* as saved (rounded), so reading it back changes nothing */
@@ -451,6 +476,8 @@ static int run(const char *trace_path)
 					panel_sysfs_level(&pn), event);
 		}
 		if (dl_controller_level(&c, t, &nits)) {
+			if (plasma_took_panel(&plasma, &pn, t))
+				continue;
 			ret = panel_set(&pn, nits);
 			if (ret >= 0) {
 				if (set_failing)
@@ -485,9 +512,7 @@ static int run(const char *trace_path)
 sleep:
 		if (trace)
 			fflush(trace);
-		bus_fd = panel_fd(&pn, &events);
-		if (bus_fd >= 0)
-			fds[nfds++] = (struct pollfd){ .fd = bus_fd, .events = events };
+		nfds = panel_fds(&pn, fds, &wait);
 		if (ino >= 0)
 			fds[nfds++] = (struct pollfd){ .fd = ino, .events = POLLIN };
 		poll(fds, nfds, (int)ceil(wait * 1000));

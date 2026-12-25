@@ -41,6 +41,13 @@ check: display-light-test kbd-light-test
 	./display-light-test $(DL)/fixtures
 	./kbd-light-test
 
+display-light-bus-test: $(DL)/bus-test.c $(DL)/panel.c $(DL)/plasma.c $(DL_HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(DL)/bus-test.c $(DL)/panel.c $(DL)/plasma.c $(SYSTEMD_LIBS) -lm
+
+# Needs dbus-daemon and user namespaces, which package builds may lack, so not part of check.
+check-bus: display-light-bus-test aurora-display-light
+	./display-light-bus-test ./aurora-display-light
+
 install-core: all
 	install -Dm0755 aurora-kbd-light $(DESTDIR)$(BINDIR)/aurora-kbd-light
 	install -Dm0644 aurora-kbd-light.service $(DESTDIR)$(UNITDIR)/aurora-kbd-light.service
@@ -61,6 +68,6 @@ install-dracut:
 install: install-core install-mkinitcpio
 
 clean:
-	rm -f aurora-kbd-light aurora-display-light display-light-test kbd-light-test $(POLICY)
+	rm -f aurora-kbd-light aurora-display-light display-light-test display-light-bus-test kbd-light-test $(POLICY)
 
-.PHONY: all check install install-core install-mkinitcpio install-dracut clean
+.PHONY: all check check-bus install install-core install-mkinitcpio install-dracut clean
