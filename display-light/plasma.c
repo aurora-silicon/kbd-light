@@ -11,6 +11,9 @@
  * with "connectorName" ("eDP-1" for a built-in panel) and, once set,
  * "automaticBrightness". A small reader that walks the whole document and
  * checks each object's own keys is enough; nothing else in it is needed.
+ *
+ * A panel that reports an EDID never matches an entry without "edidHash", so
+ * those are left over from a kernel that had none for it.
  */
 
 #define MAX_DEPTH 32
@@ -18,6 +21,7 @@
 
 struct reader {
 	const char *p;
+	bool edid; /* a built-in panel's entry has an EDID */
 	bool found;
 };
 
@@ -54,7 +58,7 @@ static bool read_value(struct reader *r, int depth, char *str, size_t len, bool 
 
 static bool read_object(struct reader *r, int depth)
 {
-	bool internal = false, automatic = false;
+	bool internal = false, automatic = false, edid = false;
 
 	r->p++; /* '{' */
 	skip_space(r);
@@ -79,6 +83,8 @@ static bool read_object(struct reader *r, int depth)
 			internal = !strncmp(str, "eDP", 3);
 		else if (!strcmp(key, "automaticBrightness"))
 			automatic = is_true;
+		else if (!strcmp(key, "edidHash"))
+			edid = *str;
 		skip_space(r);
 		if (*r->p == ',') {
 			r->p++;
@@ -89,7 +95,11 @@ static bool read_object(struct reader *r, int depth)
 		r->p++;
 		break;
 	}
-	if (internal && automatic)
+	if (internal && edid && !r->edid) {
+		r->edid = true;
+		r->found = false;
+	}
+	if (internal && automatic && edid == r->edid)
 		r->found = true;
 	return true;
 }
@@ -171,7 +181,7 @@ bool dl_plasma_follows_light(const struct dl_plasma *k, double t)
 
 bool dl_plasma_auto_brightness_in(const char *json)
 {
-	struct reader r = { json, false };
+	struct reader r = { .p = json };
 	char str[1];
 	bool is_true;
 
