@@ -631,10 +631,22 @@ static void test_plasma_outputs(void)
 		"[{\"data\": [{\"connectorName\": \"eDP-1\"}, {\"automaticBrightness\": true, \"connectorName\": \"HDMI-A-1\"}],"
 		" \"name\": \"outputs\"}]";
 	static const char escaped[] = "[{\"data\": [{\"x\": \"a\\\"}{,\", \"connectorName\": \"eDP-1\", \"automaticBrightness\": true}]}]";
+	static const char stale[] =
+		"[{\"data\": ["
+		"{\"automaticBrightness\": true, \"connectorName\": \"eDP-1\"},"
+		"{\"automaticBrightness\": false, \"connectorName\": \"eDP-1\", \"edidHash\": \"ab\"}"
+		"], \"name\": \"outputs\"}]";
+	static const char current[] =
+		"[{\"data\": ["
+		"{\"automaticBrightness\": false, \"connectorName\": \"eDP-1\"},"
+		"{\"automaticBrightness\": true, \"connectorName\": \"eDP-1\", \"edidHash\": \"ab\"}"
+		"], \"name\": \"outputs\"}]";
 
 	CHECK(dl_plasma_auto_brightness_in(on), "on for the built-in panel");
 	CHECK(!dl_plasma_auto_brightness_in(off), "off");
 	CHECK(!dl_plasma_auto_brightness_in(external), "on only for an external screen");
+	CHECK(!dl_plasma_auto_brightness_in(stale), "on only in an entry from before the panel had an EDID");
+	CHECK(dl_plasma_auto_brightness_in(current), "off only in an entry from before the panel had an EDID");
 	CHECK(dl_plasma_auto_brightness_in(escaped), "escaped quotes and brackets in strings");
 	CHECK(!dl_plasma_auto_brightness_in(""), "an empty file");
 	CHECK(!dl_plasma_auto_brightness_in("[{\"data\": [{\"automaticBrightness\": tr"), "a cut-off file");
