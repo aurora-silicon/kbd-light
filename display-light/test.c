@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "model.h"
+#include "profiles.h"
 #include "plasma.h"
 #include "settings.h"
 
@@ -417,6 +418,50 @@ static void test_learning(void)
 	n = dl_curve(&p, off, 98);
 	CHECK(n >= 225 && n <= 333, "between the picks: %.1f", n);
 	CHECK(dl_curve(&p, off, 0) < 60, "a dark room is not dragged up: %.1f", dl_curve(&p, off, 0));
+
+	/* Repeated dimming toward the panel floor must not drag the curve below DL_LEARN_MIN_NITS. */
+	memset(off, 0, sizeof(off));
+	for (int i = 0; i < 6; i++)
+		dl_learn(&p, off, 0, 1);
+	CHECK(dl_curve(&p, off, 0) >= DL_LEARN_MIN_NITS - 1e-6,
+	      "learned dark floor stays usable: %.2f", dl_curve(&p, off, 0));
+
+	/* A pre-existing poisoned learned file (-0.49) is also clamped to a usable floor. */
+	{
+		double poisoned[DL_POINTS] = { -0.49, -0.20, -0.07, 0, 0 };
+
+		CHECK(dl_curve(&p, poisoned, 0) >= DL_LEARN_MIN_NITS - 1e-6,
+		      "poisoned learned offset clamped at 0 lx: %.2f", dl_curve(&p, poisoned, 0));
+		CHECK(dl_curve(&p, poisoned, 1) >= DL_LEARN_MIN_NITS - 1e-6,
+		      "poisoned learned offset clamped at 1 lx: %.2f", dl_curve(&p, poisoned, 1));
+	}
+
+	/* A custom profile explicitly below DL_LEARN_MIN_NITS still keeps its configured dark point. */
+	{
+		struct dl_settings cs;
+		struct dl_params cp;
+
+		dl_settings_defaults(&cs);
+		snprintf(cs.profile, sizeof(cs.profile), "custom");
+		cs.custom[0] = 3;
+		dl_settings_params(&cs, 500, &cp);
+		CHECK(fabs(dl_curve(&cp, NULL, 0) - 3) < 1e-6,
+		      "explicit custom dark point respected: %.2f", dl_curve(&cp, NULL, 0));
+	}
+
+	/* Turning brightness all the way down to min_nits holds instead of permanently learning it. */
+	{
+		struct dl_controller c;
+		double lux = 1;
+		struct run r = { 0 };
+
+		dl_controller_init(&c, &p, NULL, 30);
+		feed(&c, 0, 5, constant, &lux, &r);
+		CHECK(!dl_controller_adjusted(&c, 5, 1, DL_ADJUST_LEARN),
+		      "panel-floor dimming is held, not learned");
+		CHECK(c.hold && c.offset[0] == 0,
+		      "panel-floor dimming leaves offsets clean: hold=%d off0=%.4f", c.hold, c.offset[0]);
+	}
 
 	/* Non-finite or non-positive inputs must not poison learned offsets or controller state. */
 	memset(off, 0, sizeof(off));
