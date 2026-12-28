@@ -431,9 +431,12 @@ double DisplayLightKcm::curveNits(const QString &profile, double lux, bool withL
         j++;
     }
     const double f = std::clamp((x - luxX(PointLux[j])) / (luxX(PointLux[j + 1]) - luxX(PointLux[j])), 0.0, 1.0);
+    const double learnedFloor = perceptual(DL_LEARN_MIN_NITS, max);
     auto point = [&](int i) {
+        const double base = perceptual(nits[i].toDouble(), max);
         const double offset = offsets.isEmpty() ? 0 : offsets[i].toDouble();
-        return std::clamp(perceptual(nits[i].toDouble(), max) + offset, 0.0, 1.0);
+        const double lo = offset < 0 ? std::min(base, learnedFloor) : 0.0;
+        return std::clamp(base + offset, lo, 1.0);
     };
     return fromPerceptual(point(j) * (1 - f) + point(j + 1) * f, max);
 }

@@ -52,9 +52,22 @@ static int segment(double lux, double *frac)
 	return j;
 }
 
+static double point_floor(const struct dl_params *p, int i)
+{
+	double base = dl_perceptual(p, p->nits[i]);
+	double floor_p = dl_perceptual(p, DL_LEARN_MIN_NITS);
+
+	return base < floor_p ? base : floor_p;
+}
+
 static double point(const struct dl_params *p, const double offset[DL_POINTS], int i)
 {
-	return clamp(dl_perceptual(p, p->nits[i]) + (offset ? offset[i] : 0), 0, 1);
+	double base = dl_perceptual(p, p->nits[i]);
+	double v = base + (offset ? offset[i] : 0);
+
+	if (offset && offset[i] < 0)
+		return clamp(v, point_floor(p, i), 1);
+	return clamp(v, 0, 1);
 }
 
 double dl_curve(const struct dl_params *p, const double offset[DL_POINTS], double lux)
@@ -307,7 +320,8 @@ bool dl_controller_adjusted(struct dl_controller *c, double t, double nits, enum
 		c->hold = false;
 		return false;
 	}
-	if (how == DL_ADJUST_LEARN && c->ambient.valid) {
+	/* Turning brightness all the way down to the panel floor holds rather than learning. */
+	if (how == DL_ADJUST_LEARN && c->ambient.valid && nits > c->p.min_nits + 0.5) {
 		dl_learn(&c->p, c->offset, lux, nits);
 		learned = true;
 		c->hold = false;
