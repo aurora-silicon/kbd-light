@@ -2,10 +2,13 @@
 /* Tests for the keyboard backlight's settings file (kbd-config.c). Run by `make check`. */
 #include <errno.h>
 #include <math.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <dirent.h>
 #include <unistd.h>
 
@@ -156,6 +159,66 @@ static int only_conf_in_dir(void)
 	return n == 1;	/* no temporary file left behind */
 }
 
+static int format_ok(double v, const char *want)
+{
+	char buf[KBD_IDLE_BUF];
+	double parsed = -1;
+
+	if (kbd_format_idle(v, buf, sizeof(buf)) != 0)
+		return 0;
+	if (strcmp(buf, want) != 0)
+		return 0;
+	if (strspn(buf, "0123456789.") != strlen(buf))
+		return 0;
+	return kbd_parse_idle(buf, &parsed) == 0 && parsed == v;
+}
+
+static void test_format(void)
+{
+	char buf[KBD_IDLE_BUF];
+	char tiny_want[KBD_IDLE_BUF];
+	double parsed = -1;
+
+	CHECK(format_ok(0, "0"));
+	CHECK(format_ok(-0.0, "0"));
+	CHECK(format_ok(0.5, "0.5"));
+	CHECK(format_ok(2.5, "2.5"));
+	CHECK(format_ok(30, "30"));
+	CHECK(format_ok(3600, "3600"));
+	CHECK(format_ok(3599.9, "3599.9"));
+	CHECK(format_ok(0.0001, "0.0001"));
+	CHECK(format_ok(0.00005, "0.00005"));
+	CHECK(format_ok(0.0000005, "0.0000005"));
+	CHECK(format_ok(0.000000123456, "0.000000123456"));
+	CHECK(format_ok(1e-12, "0.000000000001"));
+
+	/* smallest positive decimal that fits in kbd_parse_idle's 63-char buffer */
+	tiny_want[0] = '0';
+	tiny_want[1] = '.';
+	memset(tiny_want + 2, '0', 60);
+	tiny_want[62] = '1';
+	tiny_want[63] = '\0';
+	CHECK(format_ok(1e-61, tiny_want));
+
+	/* tiny value whose full 15-digit expansion exceeds KBD_IDLE_BUF still round-trips */
+	CHECK(kbd_format_idle(1e-55 / 3.0, buf, sizeof(buf)) == 0);
+	CHECK(strspn(buf, "0123456789.") == strlen(buf));
+	CHECK(kbd_parse_idle(buf, &parsed) == 0 && parsed > 0);
+
+	/* sub-representable tiny value clamps cleanly to 0 instead of scientific notation */
+	CHECK(kbd_format_idle(1e-100, buf, sizeof(buf)) == 0 && !strcmp(buf, "0"));
+	CHECK(kbd_parse_idle(buf, &parsed) == 0 && parsed == 0);
+
+	/* invalid values and undersized buffers */
+	CHECK(kbd_format_idle(NAN, buf, sizeof(buf)) == -EINVAL);
+	CHECK(kbd_format_idle(INFINITY, buf, sizeof(buf)) == -EINVAL);
+	CHECK(kbd_format_idle(-1, buf, sizeof(buf)) == -EINVAL);
+	CHECK(kbd_format_idle(3601, buf, sizeof(buf)) == -EINVAL);
+	CHECK(kbd_format_idle(30, NULL, sizeof(buf)) == -EINVAL);
+	CHECK(kbd_format_idle(30, buf, 0) == -ENOSPC);
+	CHECK(kbd_format_idle(30, buf, 2) == -ENOSPC);
+}
+
 static void test_write(void)
 {
 	struct stat st;
@@ -177,6 +240,38 @@ static void test_write(void)
 	/* never is 0 */
 	CHECK(kbd_conf_write_idle(conf, 0) == 0);
 	CHECK(kbd_conf_read_idle(conf, &d) == 0 && d == 0);
+	CHECK(kbd_conf_write_idle(conf, -0.0) == 0);
+	text = slurp(conf);
+	CHECK(text && strstr(text, "IdleSeconds=0\n") && !strstr(text, "IdleSeconds=-0"));
+	CHECK(kbd_conf_read_idle(conf, &d) == 0 && d == 0);
+
+	/* small decimals format without scientific notation and round-trip cleanly */
+	CHECK(kbd_conf_write_idle(conf, 0.00005) == 0);
+	text = slurp(conf);
+	CHECK(text && strstr(text, "IdleSeconds=0.00005\n") && !strstr(text, "e-"));
+	CHECK(kbd_conf_read_idle(conf, &d) == 0 && d == 0.00005);
+
+	CHECK(kbd_conf_write_idle(conf, 0.0000005) == 0);
+	text = slurp(conf);
+	CHECK(text && strstr(text, "IdleSeconds=0.0000005\n") && !strstr(text, "e-"));
+	CHECK(kbd_conf_read_idle(conf, &d) == 0 && d == 0.0000005);
+
+	CHECK(kbd_conf_write_idle(conf, 0.5) == 0);
+	text = slurp(conf);
+	CHECK(text && strstr(text, "IdleSeconds=0.5\n"));
+	CHECK(kbd_conf_read_idle(conf, &d) == 0 && d == 0.5);
+
+	CHECK(kbd_conf_write_idle(conf, 3600) == 0);
+	text = slurp(conf);
+	CHECK(text && strstr(text, "IdleSeconds=3600\n"));
+	CHECK(kbd_conf_read_idle(conf, &d) == 0 && d == 3600);
+
+	CHECK(kbd_conf_write_idle(conf, 1e-61) == 0);
+	CHECK(kbd_conf_read_idle(conf, &d) == 0 && d == 1e-61);
+
+	CHECK(kbd_conf_write_idle(conf, 1e-100) == 0);
+	CHECK(kbd_conf_read_idle(conf, &d) == 0 && d == 0);
+	CHECK(only_conf_in_dir());
 
 	/* other lines are kept; every IdleSeconds line, even an invalid one, is replaced */
 	put(conf, "# mine\nOther=1\n IdleSeconds = 5\nIdleSeconds=bogus\n#IdleSeconds=9\n");
@@ -213,6 +308,118 @@ static void test_write(void)
 	unlink(conf);
 }
 
+static int run_write_with_fsize_limit(rlim_t limit, double val)
+{
+	pid_t pid = fork();
+	int status = 0;
+
+	if (pid < 0)
+		return -errno;
+	if (pid == 0) {
+		struct rlimit rl = { .rlim_cur = limit, .rlim_max = limit };
+		sigset_t cur;
+		int ret;
+
+		signal(SIGXFSZ, SIG_IGN);
+		if (setrlimit(RLIMIT_FSIZE, &rl) != 0)
+			_exit(2);
+		ret = kbd_conf_write_idle(conf, val);
+		if (ret != -EFBIG)
+			_exit(3);
+		if (sigprocmask(SIG_SETMASK, NULL, &cur) != 0)
+			_exit(4);
+		if (sigismember(&cur, SIGINT) || sigismember(&cur, SIGQUIT) ||
+		    sigismember(&cur, SIGHUP) || sigismember(&cur, SIGTERM))
+			_exit(5);
+		_exit(0);
+	}
+	if (waitpid(pid, &status, 0) < 0)
+		return -errno;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static void test_write_error(void)
+{
+	struct stat before, after;
+	double d = -1;
+	FILE *f;
+
+	/*
+	 * Mid-copy write failure (larger than stdio buffer): fputs fails before
+	 * fflush/rename, original config is untouched and no temp file remains.
+	 */
+	f = fopen(conf, "w");
+	CHECK(f != NULL);
+	if (f) {
+		for (int i = 0; i < 400; i++)
+			fputs("# preserving existing comments across a write failure\n", f);
+		fputs("IdleSeconds=30\n", f);
+		CHECK(fclose(f) == 0);
+	}
+	CHECK(stat(conf, &before) == 0 && before.st_size > 16384);
+	CHECK(run_write_with_fsize_limit(4096, 60) == 0);
+	CHECK(stat(conf, &after) == 0 && after.st_size == before.st_size &&
+	      after.st_ino == before.st_ino);
+	CHECK(kbd_conf_read_idle(conf, &d) == 0 && d == 30);
+	CHECK(only_conf_in_dir());
+
+	/* Small config write failure (hits fflush/fclose): existing config preserved. */
+	put(conf, "# keep me\nIdleSeconds=45\n");
+	CHECK(stat(conf, &before) == 0);
+	CHECK(run_write_with_fsize_limit(8, 120) == 0);
+	CHECK(stat(conf, &after) == 0 && after.st_size == before.st_size &&
+	      after.st_ino == before.st_ino);
+	CHECK(kbd_conf_read_idle(conf, &d) == 0 && d == 45);
+	CHECK(only_conf_in_dir());
+	unlink(conf);
+}
+
+static void test_signal_mask(void)
+{
+	sigset_t orig, set, cur;
+
+	CHECK(sigprocmask(SIG_SETMASK, NULL, &orig) == 0);
+
+	/* Unblocked signals stay unblocked on both success and failure. */
+	sigemptyset(&set);
+	sigaddset(&set, SIGINT);
+	sigaddset(&set, SIGQUIT);
+	sigaddset(&set, SIGHUP);
+	sigaddset(&set, SIGTERM);
+	CHECK(sigprocmask(SIG_UNBLOCK, &set, NULL) == 0);
+
+	CHECK(kbd_conf_write_idle(conf, 30) == 0);
+	CHECK(sigprocmask(SIG_SETMASK, NULL, &cur) == 0);
+	CHECK(!sigismember(&cur, SIGINT));
+	CHECK(!sigismember(&cur, SIGQUIT));
+	CHECK(!sigismember(&cur, SIGHUP));
+	CHECK(!sigismember(&cur, SIGTERM));
+
+	CHECK(kbd_conf_write_idle("/nonexistent-dir/aurora-kbd-light.conf", 30) == -ENOENT);
+	CHECK(sigprocmask(SIG_SETMASK, NULL, &cur) == 0);
+	CHECK(!sigismember(&cur, SIGINT));
+	CHECK(!sigismember(&cur, SIGQUIT));
+	CHECK(!sigismember(&cur, SIGHUP));
+	CHECK(!sigismember(&cur, SIGTERM));
+
+	/* Caller's pre-blocked signals are preserved rather than blindly unblocked. */
+	sigemptyset(&set);
+	sigaddset(&set, SIGTERM);
+	sigaddset(&set, SIGUSR1);
+	CHECK(sigprocmask(SIG_BLOCK, &set, NULL) == 0);
+
+	CHECK(kbd_conf_write_idle(conf, 45) == 0);
+	CHECK(sigprocmask(SIG_SETMASK, NULL, &cur) == 0);
+	CHECK(!sigismember(&cur, SIGINT));
+	CHECK(!sigismember(&cur, SIGQUIT));
+	CHECK(!sigismember(&cur, SIGHUP));
+	CHECK(sigismember(&cur, SIGTERM));
+	CHECK(sigismember(&cur, SIGUSR1));
+
+	CHECK(sigprocmask(SIG_SETMASK, &orig, NULL) == 0);
+	unlink(conf);
+}
+
 static void test_env(void)
 {
 	char env[300];
@@ -242,8 +449,11 @@ int main(void)
 	}
 	snprintf(conf, sizeof(conf), "%s/aurora-kbd-light.conf", dir);
 	test_parse();
+	test_format();
 	test_read();
 	test_write();
+	test_write_error();
+	test_signal_mask();
 	test_env();
 	rmdir(dir);
 	if (failures) {

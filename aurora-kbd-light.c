@@ -577,17 +577,16 @@ static void warn_env_override(void)
 /* aurora-kbd-light --set-idle: as root, write the setting; otherwise ask polkit to. */
 static int set_idle(const char *arg)
 {
-	char val[32];
+	char val[KBD_IDLE_BUF];
 	double d;
 	int ret;
 
 	/* Checked before asking for anything, and again as root. */
-	if (kbd_parse_idle(arg, &d)) {
+	if (kbd_parse_idle(arg, &d) || kbd_format_idle(d, val, sizeof(val))) {
 		fprintf(stderr, "invalid idle timeout '%s': seconds from 0 to %g, or never\n",
 			arg, KBD_IDLE_MAX);
 		return 2;
 	}
-	snprintf(val, sizeof(val), "%g", d);
 	if (geteuid() != 0) {
 		/* polkit's org.aurorasilicon.kbd-light.set-idle matches this program and argument. */
 		execlp("pkexec", "pkexec", KBD_LIGHT_BIN, "--set-idle", val, (char *)NULL);
@@ -606,14 +605,15 @@ static int set_idle(const char *arg)
 /* aurora-kbd-light --get-idle: the setting, in seconds, or "never". */
 static int get_idle(void)
 {
+	char val[KBD_IDLE_BUF];
 	double d = KBD_IDLE_DEFAULT;
 	int ret = kbd_conf_read_idle(KBD_CONF_PATH, &d);
 
 	if (ret && ret != -ENOENT && ret != -ENODATA)
 		fprintf(stderr, "ignoring %s: %s\n", KBD_CONF_PATH,
 			ret == -EINVAL ? "invalid " KBD_IDLE_KEY : strerror(-ret));
-	if (d > 0)
-		printf("%g\n", d);
+	if (d > 0 && !kbd_format_idle(d, val, sizeof(val)) && strcmp(val, "0"))
+		printf("%s\n", val);
 	else
 		printf("never\n");
 	warn_env_override();
