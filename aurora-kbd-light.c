@@ -39,7 +39,10 @@
 #define KBD_LIGHT_BIN "/usr/bin/aurora-kbd-light"
 #endif
 
-#define TICK_MS 250		/* sensor poll while steady */
+#define TICK_MS 250		/* fast poll while settling or waiting for display sleep */
+#define POLL_DEFAULT_S 12.0	/* steady-state sensor poll (> 5 s AOP ALS idle timeout) */
+#define POLL_MIN_S (TICK_MS / 1000.0)
+#define POLL_MAX_S 3600.0
 #define IDLE_TICK_MS 2000	/* poll while backlight is steady and off */
 #define FADE_TICK_MS 40		/* LED steps while fading */
 #define FADE_MS 600		/* duration of a full-range fade */
@@ -61,6 +64,7 @@ struct config {
 	int max_pct;		/* level in the dark */
 	double idle_s;		/* no input activity this long: dim (0: never) */
 	int idle_pct;		/* level while dimmed */
+	double poll_s;		/* steady-state ambient light poll interval */
 	bool verbose;
 };
 
@@ -625,6 +629,7 @@ int main(int argc, char **argv)
 		.min_pct = env_percent("AURORA_KBD_LIGHT_MIN_PERCENT", 10),
 		.max_pct = env_percent("AURORA_KBD_LIGHT_MAX_PERCENT", 50),
 		.idle_pct = env_percent("AURORA_KBD_LIGHT_IDLE_PERCENT", 0),
+		.poll_s = env_double("AURORA_KBD_LIGHT_POLL_SECONDS", POLL_DEFAULT_S),
 	};
 	char *led_dir, *als_path, bright_path[512], max_path[512];
 	const char *builtin_only_env = getenv("AURORA_KBD_LIGHT_BUILTIN_ONLY");
@@ -672,6 +677,10 @@ int main(int argc, char **argv)
 		c.min_pct = c.max_pct;
 	if (c.idle_pct > 100)
 		c.idle_pct = 100;
+	if (c.poll_s < POLL_MIN_S)
+		c.poll_s = POLL_MIN_S;
+	if (c.poll_s > POLL_MAX_S)
+		c.poll_s = POLL_MAX_S;
 	if (!(c.full_lux > 0 && c.full_lux < c.on_lux && c.on_lux <= c.off_lux)) {
 		fprintf(stderr, "invalid lux thresholds\n");
 		return 2;
@@ -712,7 +721,7 @@ int main(int argc, char **argv)
 	while (!stop) {
 		double lux, t = now_s(), dt = t - last_t, s = suspended_s();
 		bool fading, lid, dark, dark_wake, automatic, idle, off_idle, pause_als, defer_als;
-		bool resumed = s - suspended > 2;
+		bool als_due, resumed = s - suspended > 2;
 
 		last_t = t;
 		suspended = s;
@@ -821,6 +830,9 @@ int main(int argc, char **argv)
 		defer_als = !pause_als && als_paused && !dark_wake && written == 0 &&
 			    cached_wake_target(&c, hold, hold_level, log_lux,
 					       dimmed || relight, idle, idle_level, max) > 0;
+		als_due = last_als_t < 0 || isnan(log_lux) || settle.active ||
+			  dark_wake || als_paused || (hold && isnan(hold_log_lux)) ||
+			  (t - last_als_t >= c.poll_s - 0.05);
 
 		/*
 		 * The sensor sits in the lid: closed, it reads about 0 lux, and it
@@ -831,7 +843,7 @@ int main(int argc, char **argv)
 		 * step after settling is one tick, while a reading after an idle or
 		 * off pause (no settling) catches up at once.
 		 */
-		if (!dark && !pause_als && !defer_als && read_lux(als_path, &lux) == 0) {
+		if (!dark && !pause_als && !defer_als && als_due && read_lux(als_path, &lux) == 0) {
 			double dt_als = last_als_t >= 0 ? t - last_als_t : dt;
 			/* Below full_lux the automatic level is flat; clamp 0/1 lux rounding. */
 			double l = log10(fmax(lux, c.full_lux));
@@ -926,9 +938,33 @@ int main(int argc, char **argv)
 				dim_shown = false;
 		}
 		/* While dimmed or paused off (except closed lid / off_latch), wake on a key press. */
-		wait_ms(fading ? FADE_TICK_MS : pause_als ? IDLE_TICK_MS : TICK_MS,
-			&lid_fd, &last_key, builtin_only,
-			dimmed || (pause_als && !off_latch && !lid));
+		{
+			int wait;
+
+			if (fading) {
+				wait = FADE_TICK_MS;
+			} else if (pause_als) {
+				wait = IDLE_TICK_MS;
+			} else if (settle.active || (dark_since >= 0 && !dark) || isnan(log_lux)) {
+				wait = TICK_MS;
+			} else {
+				double poll_left_s = last_als_t >= 0 ? c.poll_s - (t - last_als_t) : 0;
+
+				wait = (int)ceil(poll_left_s * 1000.0);
+				if (wait < TICK_MS)
+					wait = TICK_MS;
+				if (c.idle_s > 0 && kbd_count > 0 && !idle) {
+					int idle_left = (int)ceil((c.idle_s - (t - last_key)) * 1000.0);
+
+					if (idle_left < 1)
+						idle_left = 1;
+					if (idle_left < wait)
+						wait = idle_left;
+				}
+			}
+			wait_ms(wait, &lid_fd, &last_key, builtin_only,
+				dimmed || (pause_als && !off_latch && !lid));
+		}
 	}
 
 	if (lid_fd >= 0)

@@ -48,6 +48,7 @@ Set these in `/etc/default/aurora-kbd-light`:
 | `AURORA_KBD_LIGHT_MAX_PERCENT` | 50 | Level in the dark |
 | `AURORA_KBD_LIGHT_IDLE_SECONDS` | unset | Overrides `IdleSeconds` in `/etc/aurora-kbd-light.conf` ([above](#turning-off-after-inactivity)) when set: dim after this many seconds without keyboard or pointing-device activity (0: never) |
 | `AURORA_KBD_LIGHT_IDLE_PERCENT` | 0 | Level while dimmed, if lower than the current one (0: off) |
+| `AURORA_KBD_LIGHT_POLL_SECONDS` | 12 | Steady-state ambient light poll interval in seconds (minimum 0.25) |
 | `AURORA_KBD_LIGHT_BUILTIN_ONLY` | unset | Set to `1` to ignore external keyboard activity (recognizes built-in SPI and internal host-bus keyboards) |
 | `AURORA_KBD_LIGHT_UNLOCK_PERCENT` | 50 | Level at the disk password prompt, before the service starts (0: off). Read when the initramfs is built |
 
