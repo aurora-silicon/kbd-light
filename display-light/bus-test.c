@@ -250,7 +250,10 @@ struct powerdevil {
 	int level;
 	int sets;		/* levels set so far */
 	double first_t, last_t;	/* when */
+	bool rewrite_config;	/* mimic KWin saving kwinoutputconfig.json on every brightness change */
 };
+
+static void set_automatic(bool on);
 
 static int pd_names(sd_bus *bus, const char *path, const char *iface, const char *prop,
 		    sd_bus_message *reply, void *userdata, sd_bus_error *err)
@@ -284,6 +287,8 @@ static int pd_set(sd_bus_message *m, void *userdata, sd_bus_error *err)
 		pd->first_t = pd->last_t;
 	sd_bus_emit_signal(pd->bus, KDE_PATH, KDE_NAME, "BrightnessChanged", "siss", "display0",
 			   pd->level, sd_bus_message_get_sender(m), context);
+	if (pd->rewrite_config)
+		set_automatic(false);
 	return sd_bus_reply_method_return(m, NULL);
 }
 
@@ -563,7 +568,9 @@ static void into_transition(struct mac *mac, double s)
 	CHECK(wait_set(mac, 0.5), "not in a transition");
 	hold(mac);
 	note("%d levels set in %.1f s of a transition", mac->pd.sets - sets, s);
-	CHECK(mac->pd.sets - sets > s * 5, "not in a transition");
+	CHECK(mac->pd.sets - sets >= (int)floor(s * 3) + 1 &&
+	      mac->pd.sets - sets <= (int)ceil((s + 0.5) * 6) + 2,
+	      "unexpected Plasma transition cadence (%d in %.1f s)", mac->pd.sets - sets, s);
 }
 
 /* --- tests -------------------------------------------------------------- */
@@ -854,6 +861,38 @@ static void test_setting(int unused)
 	mac_stop(&mac);
 }
 
+/*
+ * A full Plasma transition must stay bounded to the 5 Hz Plasma cadence even
+ * when PowerDevil echoes BrightnessChanged immediately and KWin rewrites
+ * kwinoutputconfig.json on every step.
+ */
+static void test_plasma_cadence(int unused)
+{
+	struct mac mac;
+	int sets_after_ramp;
+	int expected = (int)lround(((170.0 - 1.0) / (MAX_NITS - 1.0)) * KDE_MAX);
+
+	(void)unused;
+	mac_start(&mac, "KDE", true, -1);
+	mac.pd.rewrite_config = true;
+	set_automatic(false);
+	CHECK(wait_set(&mac, 3), "transition never started");
+	/* 6 s balanced dim from 500 -> 170 nits, plus settling margin */
+	run_for(&mac, 6.5);
+	sets_after_ramp = mac.pd.sets;
+	note("full 6 s Plasma transition: %d levels set, final %d (expected %d)",
+	     sets_after_ramp, mac.pd.level, expected);
+	CHECK(sets_after_ramp >= 20 && sets_after_ramp <= 36,
+	      "expected 20..36 Plasma D-Bus calls over 6 s, got %d", sets_after_ramp);
+	CHECK(abs(mac.pd.level - expected) <= KDE_MAX / 50,
+	      "final level %d far from expected %d", mac.pd.level, expected);
+	run_for(&mac, 1.5);
+	CHECK(mac.pd.sets == sets_after_ramp, "extra levels set after transition ended (%d -> %d)",
+	      sets_after_ramp, mac.pd.sets);
+	CHECK(!strcmp(program_state(), "state=following"), "%s", program_state());
+	mac_stop(&mac);
+}
+
 /* Elsewhere none of this applies: no wait, and iio-sensor-proxy changes nothing. */
 static void test_other_desktop(int unused)
 {
@@ -914,6 +953,7 @@ static const struct {
 	{ "system bus lost", test_lost_bus, 0 },
 	{ "restarts", test_restarts, 0 },
 	{ "setting", test_setting, 0 },
+	{ "plasma cadence", test_plasma_cadence, 0 },
 	{ "Hyprland", test_other_desktop, 0 },
 };
 

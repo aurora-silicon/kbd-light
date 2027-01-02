@@ -611,7 +611,7 @@ static int kde_set(struct panel *p, double nits)
 					     "SetBrightnessWithContext");
 	if (ret >= 0)
 		ret = sd_bus_message_append(m, "ius", v, (uint32_t)KDE_SUPPRESS_INDICATOR, KDE_CONTEXT);
-	/* fire and forget: a transition sends one of these per frame */
+	/* fire and forget: transitions do not block waiting for PowerDevil */
 	if (ret >= 0)
 		ret = sd_bus_message_set_expect_reply(m, 0);
 	if (ret >= 0)
