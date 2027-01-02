@@ -3,9 +3,8 @@
 # password can be typed in the dark. Once the root file system is up,
 # aurora-kbd-light takes over and follows the light sensor again.
 #
-# The backlight is a pwm-leds LED (built into the Arch Linux ARM kernels) on
-# the Apple FPWM controller, whose driver pwm-apple is a module that no other
-# hook adds, so without this hook the LED only appears after switch-root.
+# The keyboard LED needs both the Apple FPWM controller and the PWM LED
+# driver before switch-root. Either can be built in or modular.
 
 build() {
   local percent
@@ -21,6 +20,7 @@ build() {
   fi
 
   add_module 'pwm-apple?'
+  add_module 'leds-pwm?'
   add_file /usr/lib/aurora-kbd-light/unlock-light /usr/lib/aurora-kbd-light/unlock-light 755
   # The helper runs under the busybox sh that the base hook provides.
   printf 'ACTION=="add", SUBSYSTEM=="leds", KERNEL=="*kbd_backlight", RUN+="/usr/lib/aurora-kbd-light/unlock-light %%S%%p %d"\n' \

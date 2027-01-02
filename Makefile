@@ -38,6 +38,7 @@ display-light-test: $(DL)/test.c $(DL_MODEL) $(DL_HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(DL)/test.c $(DL_MODEL) -lm
 
 check: display-light-test kbd-light-test
+	bash initcpio/test-hook.sh
 	./display-light-test $(DL)/fixtures
 	./kbd-light-test
 
