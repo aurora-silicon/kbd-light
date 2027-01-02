@@ -10,6 +10,8 @@
 #ifndef KBD_CONFIG_H
 #define KBD_CONFIG_H
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -26,6 +28,8 @@ extern "C" {
 #define KBD_IDLE_ENV "AURORA_KBD_LIGHT_IDLE_SECONDS"
 #define KBD_IDLE_DEFAULT 30.0
 #define KBD_IDLE_MAX 3600.0
+/* Buffer size large enough for any value accepted by kbd_parse_idle(). */
+#define KBD_IDLE_BUF 64
 
 /*
  * Parse an idle timeout: a number of seconds from 0 to KBD_IDLE_MAX, or
@@ -33,6 +37,15 @@ extern "C" {
  * anything else (including NaN and infinities), leaving *idle_s alone.
  */
 int kbd_parse_idle(const char *s, double *idle_s);
+
+/*
+ * Format an idle timeout in [0, KBD_IDLE_MAX] as a plain decimal string using
+ * only [0-9.] (no scientific notation, no trailing fractional zeros or
+ * trailing decimal point), guaranteed to fit in KBD_IDLE_BUF and round-trip
+ * through kbd_parse_idle(). Returns 0, -EINVAL for an invalid value or NULL
+ * buffer, or -ENOSPC if size is too small.
+ */
+int kbd_format_idle(double idle_s, char *buf, size_t size);
 
 /*
  * Read IdleSeconds from a settings file. Returns 0 with *idle_s set, -ENOENT
