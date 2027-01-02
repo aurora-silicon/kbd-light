@@ -36,7 +36,8 @@
 #include "settings.h"
 
 #define SAMPLE_S 0.2		/* the light sensor reports at 5 Hz */
-#define TICK_S 0.033		/* steps of a transition */
+#define TICK_S 0.033		/* steps of a direct/logind transition */
+#define KDE_TICK_S 0.2		/* steps of a Plasma transition: KWin applies output config and animates each step */
 #define SETTLE_S 1.0		/* someone else's change: wait until the level stays this long */
 #define GRACE_S 10.0		/* after start or wake, a change is held, not learned: it may be a restore */
 #define DARK_CHECK_S 1.0
@@ -262,7 +263,7 @@ static int run(const char *trace_path)
 	char state_path[PATH_MAX] = "", config_path[PATH_MAX] = "", outputs_path[PATH_MAX] = "";
 	const char *desktop = getenv("XDG_CURRENT_DESKTOP"), *state_name;
 	double offset[DL_POINTS], t0 = now_s(), lux = NAN;
-	double sample_t = -1, dark_t = -1, status_t = -1, grace_until, suspended;
+	double sample_t = -1, dark_t = -1, status_t = -1, set_t = -INFINITY, grace_until, suspended;
 	bool dark = false, kde, kde_guessed, was_ready = false, foreign_seen = false, plasma_auto = false;
 	bool set_failing = false;
 	struct dl_plasma plasma = { 0 };
@@ -475,33 +476,50 @@ static int run(const char *trace_path)
 					c.ambient.ambient, c.target, c.shown, panel_level(&pn),
 					panel_sysfs_level(&pn), event);
 		}
-		if (dl_controller_level(&c, t, &nits)) {
-			if (plasma_took_panel(&plasma, &pn, t))
-				continue;
-			ret = panel_set(&pn, nits);
-			if (ret >= 0) {
-				if (set_failing)
-					say("setting the brightness works again");
-				set_failing = false;
-			} else {
-				if (!set_failing)
-					say("setting %.0f nits failed: %s", nits, strerror(-ret));
-				set_failing = true;
-				/*
-				 * Plasma's brightness control was not up when this started
-				 * (PowerDevil starting late or restarting): exit, and the
-				 * service restarts on it.
-				 */
-				if (!kde && kde_guessed && (kde_check_t < 0 || t - kde_check_t >= KDE_CHECK_S)) {
-					kde_check_t = t;
-					if (panel_kde_running()) {
-						say("Plasma's brightness control is up now; restarting to use it");
-						exit_code = 1;
-						break;
+		if (sample_t >= 0)
+			wait = fmin(wait, fmax(sample_t + SAMPLE_S - t, 0.001));
+		if (c.ramp.active) {
+			double tick_s = kde ? KDE_TICK_S : TICK_S;
+			double ramp_end = c.ramp.start + c.ramp.length;
+
+			/*
+			 * Enforce the transition cadence even when poll() wakes early
+			 * on our own BrightnessChanged echoes or kwinoutputconfig.json
+			 * writes from KWin.
+			 */
+			if (t >= ramp_end || t - set_t >= tick_s - 0.005) {
+				if (plasma_took_panel(&plasma, &pn, t))
+					continue;
+				dl_controller_level(&c, t, &nits);
+				ret = panel_set(&pn, nits);
+				set_t = t;
+				if (ret >= 0) {
+					if (set_failing)
+						say("setting the brightness works again");
+					set_failing = false;
+				} else {
+					if (!set_failing)
+						say("setting %.0f nits failed: %s", nits, strerror(-ret));
+					set_failing = true;
+					/*
+					 * Plasma's brightness control was not up when this started
+					 * (PowerDevil starting late or restarting): exit, and the
+					 * service restarts on it.
+					 */
+					if (!kde && kde_guessed && (kde_check_t < 0 || t - kde_check_t >= KDE_CHECK_S)) {
+						kde_check_t = t;
+						if (panel_kde_running()) {
+							say("Plasma's brightness control is up now; restarting to use it");
+							exit_code = 1;
+							break;
+						}
 					}
 				}
 			}
-			wait = TICK_S;
+			if (c.ramp.active) {
+				double left = fmin(set_t + tick_s, ramp_end) - t;
+				wait = fmin(wait, fmax(left, 0.001));
+			}
 		}
 		if (t - status_t >= STATUS_S) {
 			write_status(&(struct status){ c.hold ? "holding" : "following", lux,
