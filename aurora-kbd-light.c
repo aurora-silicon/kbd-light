@@ -266,6 +266,22 @@ static int read_lux(const char *path, double *lux)
 	return (end == buf || !isfinite(*lux) || *lux < 0) ? -EINVAL : 0;
 }
 
+/*
+ * A touch screen, by its properties in sysfs (hexadecimal words, lowest last).
+ * Just opening one can keep it powered, or power it up, so it is never opened.
+ */
+static bool is_touch_screen(const char *event)
+{
+	char path[300], buf[64], *word;
+
+	snprintf(path, sizeof(path), "/sys/class/input/%s/device/properties", event);
+	if (read_file(path, buf, sizeof(buf)))
+		return false;
+	buf[strcspn(buf, "\n")] = '\0';
+	word = strrchr(buf, ' ');
+	return strtoul(word ? word + 1 : buf, NULL, 16) & (1UL << INPUT_PROP_DIRECT);
+}
+
 /* An event device reporting the lid switch, or -1. */
 static int open_lid(void)
 {
@@ -280,7 +296,7 @@ static int open_lid(void)
 		char path[300];
 		int cand;
 
-		if (strncmp(de->d_name, "event", 5))
+		if (strncmp(de->d_name, "event", 5) || is_touch_screen(de->d_name))
 			continue;
 		snprintf(path, sizeof(path), "/dev/input/%s", de->d_name);
 		cand = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
@@ -319,7 +335,7 @@ static void close_keyboards(void)
 	kbd_count = 0;
 }
 
-/* Open keyboard and pointing-device event devices, respecting the filter. */
+/* Open keyboard and pointing-device event devices, respecting the filter. Not touch screens. */
 static void open_keyboards(bool builtin_only)
 {
 	unsigned long bits[(KEY_MAX + LONG_BITS) / LONG_BITS];
@@ -335,7 +351,7 @@ static void open_keyboards(bool builtin_only)
 		struct input_id id;
 		int fd;
 
-		if (strncmp(de->d_name, "event", 5))
+		if (strncmp(de->d_name, "event", 5) || is_touch_screen(de->d_name))
 			continue;
 		snprintf(path, sizeof(path), "/dev/input/%s", de->d_name);
 		fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
